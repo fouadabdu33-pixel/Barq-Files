@@ -1903,6 +1903,8 @@ impl Render for MiddleIsland {
                     };
                     let plate = plate_style.map(|(bg, border)| {
                         let (along, toward_edge, away) = highlight_pads(w, baseline, glass_h / k);
+                        // Keep adjacent running-app plates separated by a clean gap instead of overlapping.
+                        let along = along.min((rf_win::dock::layout::ICON_GAP * 0.5 - 2.0).max(2.0));
                         let (pw, ph) = (w + 2.0 * along, w + away + toward_edge);
                         div()
                             .absolute()
