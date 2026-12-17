@@ -90,6 +90,10 @@ impl Palette {
         self.pick(|d| running_plate(d, in_front))
     }
 
+    pub fn running_plate_border(self, in_front: bool) -> Tint {
+        self.pick(|d| running_plate_border(d, in_front))
+    }
+
     pub fn placeholder_fill(self) -> Tint {
         self.pick(placeholder_fill)
     }
@@ -276,13 +280,23 @@ pub fn running_dot(dark: bool, in_front: bool) -> Tint {
     }
 }
 
-/// Subtle rounded plate behind a running app's icon so open apps stand out from closed pins.
+/// Clear frosted rounded plate behind a running app's icon so open apps stand out from closed pins.
 pub fn running_plate(dark: bool, in_front: bool) -> Tint {
     match (dark, in_front) {
-        (true, false) => Tint::new(0xFFFFFF, 0.12),
-        (true, true) => Tint::new(0x38BDF8, 0.24),
-        (false, false) => Tint::new(0x000000, 0.08),
-        (false, true) => Tint::new(0x0284C7, 0.18),
+        (true, false) => Tint::new(0xFFFFFF, 0.22),
+        (true, true) => Tint::new(0x38BDF8, 0.34),
+        (false, false) => Tint::new(0x000000, 0.15),
+        (false, true) => Tint::new(0x0284C7, 0.26),
+    }
+}
+
+/// Subtle 1 px border around a running app's glass plate so its edge stays visible over the dock.
+pub fn running_plate_border(dark: bool, in_front: bool) -> Tint {
+    match (dark, in_front) {
+        (true, false) => Tint::new(0xFFFFFF, 0.28),
+        (true, true) => Tint::new(0x38BDF8, 0.65),
+        (false, false) => Tint::new(0x000000, 0.20),
+        (false, true) => Tint::new(0x0284C7, 0.55),
     }
 }
 
