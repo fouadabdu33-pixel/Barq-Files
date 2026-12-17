@@ -1893,15 +1893,23 @@ impl Render for MiddleIsland {
                     // the plate under the icon the pointer is on ("Highlight"): a little bigger than the icon, drawn first, under the picture.
                     // It must stay on the glass: the window shows nothing outside its region (the glass and the icons' boxes, `hit`), so
                     // across the dock it reaches no further than the glass does from the icon; on a thin dock that is little or nothing.
-                    let plate = (highlight && self.hover_ix == Some(ix) && self.drag.is_none()).then(|| {
+                    let hovered_plate = highlight && self.hover_ix == Some(ix) && self.drag.is_none();
+                    let plate_fill = if hovered_plate {
+                        Some(pal.hover_fill().hsla())
+                    } else if running && self.drag.is_none() {
+                        Some(pal.running_plate(in_front).hsla())
+                    } else {
+                        None
+                    };
+                    let plate = plate_fill.map(|bg| {
                         let (along, toward_edge, away) = highlight_pads(w, baseline, glass_h / k);
                         let (pw, ph) = (w + 2.0 * along, w + away + toward_edge);
                         div()
                             .absolute()
                             .when(!vertical, |d| d.left(u(-along)).top(u(-away)).w(u(pw)).h(u(ph)))
                             .when(vertical, |d| d.top(u(-along)).left(u(-away)).h(u(pw)).w(u(ph)))
-                            .rounded(u(4.0))
-                            .bg(pal.hover_fill().hsla())
+                            .rounded(u(10.0))
+                            .bg(bg)
                     });
                     div()
                         .id(("dock-item", ix))

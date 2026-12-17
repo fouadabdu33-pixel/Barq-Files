@@ -86,6 +86,10 @@ impl Palette {
         self.pick(|d| running_dot(d, in_front))
     }
 
+    pub fn running_plate(self, in_front: bool) -> Tint {
+        self.pick(|d| running_plate(d, in_front))
+    }
+
     pub fn placeholder_fill(self) -> Tint {
         self.pick(placeholder_fill)
     }
@@ -262,13 +266,23 @@ pub fn separator(dark: bool) -> Tint {
     if dark { Tint::new(0xFFFFFF, 0.22) } else { Tint::new(0x000000, 0.20) }
 }
 
-/// The mark under a running app: quiet for a running app, full for the one in front.
+/// The mark under a running app: bright sky-blue pill so open apps stand out clearly from closed pins.
 pub fn running_dot(dark: bool, in_front: bool) -> Tint {
     match (dark, in_front) {
-        (true, false) => Tint::new(0xFFFFFF, 0.60),
-        (true, true) => Tint::new(0xFFFFFF, 0.95),
-        (false, false) => Tint::new(0x000000, 0.50),
-        (false, true) => Tint::new(0x000000, 0.85),
+        (true, false) => Tint::new(0x38BDF8, 0.85),
+        (true, true) => Tint::new(0x38BDF8, 1.00),
+        (false, false) => Tint::new(0x0284C7, 0.80),
+        (false, true) => Tint::new(0x0284C7, 1.00),
+    }
+}
+
+/// Subtle rounded plate behind a running app's icon so open apps stand out from closed pins.
+pub fn running_plate(dark: bool, in_front: bool) -> Tint {
+    match (dark, in_front) {
+        (true, false) => Tint::new(0xFFFFFF, 0.12),
+        (true, true) => Tint::new(0x38BDF8, 0.24),
+        (false, false) => Tint::new(0x000000, 0.08),
+        (false, true) => Tint::new(0x0284C7, 0.18),
     }
 }
 
@@ -282,9 +296,9 @@ pub fn attention_dot() -> Tint {
     Tint::new(0xE5484D, 1.0)
 }
 
-/// The running mark's size (logical px): a dot, and a wider one for the app in front.
+/// The running mark's size (logical px): a clear pill for running apps, wider for the app in front.
 pub fn running_dot_size(in_front: bool) -> (f32, f32) {
-    if in_front { (14.0, 4.0) } else { (4.0, 4.0) }
+    if in_front { (22.0, 4.0) } else { (12.0, 4.0) }
 }
 
 /// The placeholder drawn while an icon loads (or when the app has none).
