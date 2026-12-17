@@ -70,11 +70,14 @@ impl Lang {
         }
     }
 
-    /// Every language offered: Turkish, English, then the locale files, by name. Right-to-left
-    /// languages are left out until GPUI lays text out right to left (they draw reversed now).
+    /// Every language offered: Turkish, English, then the locale files, by name.
+    /// Arabic is enabled; Hebrew and Persian remain hidden until enabled.
     pub fn all() -> Vec<Lang> {
         let mut v = vec![Lang::Tr, Lang::En];
-        let mut others: Vec<Lang> = (0..LOCALES.len() as u16).map(Lang::Other).filter(|l| !l.is_rtl()).collect();
+        let mut others: Vec<Lang> = (0..LOCALES.len() as u16)
+            .map(Lang::Other)
+            .filter(|l| !HIDDEN_RTL.contains(&l.code()))
+            .collect();
         others.sort_by_key(|l| l.native_name().to_lowercase());
         v.extend(others);
         v
@@ -82,13 +85,15 @@ impl Lang {
 }
 
 impl Lang {
-    fn is_rtl(self) -> bool {
+    pub fn is_rtl(self) -> bool {
         RTL.contains(&self.code())
     }
 }
 
-/// Written right to left; translated, but not offered yet (see [`Lang::all`]).
+/// Written right to left.
 const RTL: &[&str] = &["ar", "he-IL", "fa-IR"];
+/// RTL locales not offered yet in [`Lang::all`].
+const HIDDEN_RTL: &[&str] = &["he-IL", "fa-IR"];
 
 impl Serialize for Lang {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -161,8 +166,8 @@ fn match_tag(tag: &str) -> Lang {
     match lang {
         "tr" => return Lang::Tr,
         "en" if lower != "en-gb" => return Lang::En,
-        // right to left: English until GPUI can draw it
-        "ar" | "he" | "iw" | "fa" => return Lang::En,
+        // right to left: Hebrew and Persian stay English until enabled
+        "he" | "iw" | "fa" => return Lang::En,
         _ => {}
     }
     let pick = |code: &str| LOCALES.iter().position(|l| l.0.eq_ignore_ascii_case(code)).map(|i| Lang::Other(i as u16));
@@ -291,10 +296,57 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             log::warn!("i18n: {} unreadable: {e}", LOCALES[i as usize].0);
             HashMap::new()
         });
+        let rtl = RTL.contains(&LOCALES[i as usize].0);
         raw.into_iter()
-            .filter_map(|(k, v)| Some((u32::from_str_radix(&k, 16).ok()?, &*Box::leak(v.into_boxed_str()))))
+            .filter_map(|(k, v)| {
+                let id = u32::from_str_radix(&k, 16).ok()?;
+                let text = if rtl { format_rtl_entry(v) } else { v };
+                Some((id, &*Box::leak(text.into_boxed_str())))
+            })
             .collect()
     }))
+}
+
+/// Formats an RTL locale entry so GPUI draws it without overlapping glyphs:
+/// - Keeps short `{...}` templates untouched for post-substitution wrapping.
+/// - Preserves `\t` menu shortcuts outside the bidi isolate.
+/// - Pre-wraps long RTL lines (> 48 chars) at spaces into separate `\n` lines, each wrapped
+///   in RLI..PDI, avoiding GPUI's RTL auto-wrap bug where wrapped runs paint at negative x.
+fn format_rtl_entry(v: String) -> String {
+    const MAX_LINE_CHARS: usize = 48;
+    if let Some((label, shortcut)) = v.split_once('\t') {
+        return format!("{}\t{shortcut}", crate::rtl::display_text(label));
+    }
+    if v.contains('{') && v.chars().count() <= MAX_LINE_CHARS {
+        return v;
+    }
+    let mut lines = Vec::new();
+    for para in v.split('\n') {
+        if para.chars().count() <= MAX_LINE_CHARS {
+            lines.push(crate::rtl::display_text(para));
+            continue;
+        }
+        let mut cur = String::new();
+        let mut cur_len = 0usize;
+        for word in para.split(' ') {
+            let wlen = word.chars().count();
+            if cur_len > 0 && cur_len + 1 + wlen > MAX_LINE_CHARS {
+                lines.push(crate::rtl::display_text(&cur));
+                cur.clear();
+                cur_len = 0;
+            }
+            if cur_len > 0 {
+                cur.push(' ');
+                cur_len += 1;
+            }
+            cur.push_str(word);
+            cur_len += wlen;
+        }
+        if !cur.is_empty() {
+            lines.push(crate::rtl::display_text(&cur));
+        }
+    }
+    lines.join("\n")
 }
 
 /// The English words of a text shown in the active language (a setting's name in Spanish: its English name), for a search that
@@ -361,7 +413,10 @@ pub fn t_tip(tr: &'static str) -> String {
         return s.to_string();
     }
     match tr.split_once("  (") {
-        Some((words, key)) => format!("{}  ({key}", t(words)),
+        Some((words, key)) => {
+            let out = format!("{}  ({key}", t(words));
+            if active().is_rtl() { crate::rtl::display_text(&out) } else { out }
+        }
         None => t(tr).to_string(),
     }
 }
@@ -430,7 +485,8 @@ fn counted(n: usize, tr: &str, one: &str, other: &str, en_one: &str, en_other: &
         Lang::Tr | Lang::System => tr.replace("{n}", &n.to_string()),
         _ => {
             let fallback = if n == 1 { en_one } else { en_other };
-            template(if n == 1 { one } else { other }).unwrap_or(fallback).replace("{n}", &n.to_string())
+            let out = template(if n == 1 { one } else { other }).unwrap_or(fallback).replace("{n}", &n.to_string());
+            if active().is_rtl() { crate::rtl::display_text(&out) } else { out }
         }
     }
 }
@@ -483,9 +539,15 @@ mod tests {
         for l in Lang::all() {
             assert_eq!(Lang::from_code(l.code()), l);
             assert!(!l.native_name().is_empty());
-            assert!(!l.is_rtl());
+            assert!(!HIDDEN_RTL.contains(&l.code()));
         }
-        assert_eq!(match_tag("ar-SA"), Lang::En);
+        if let Some(i) = LOCALES.iter().position(|l| l.0 == "ar") {
+            assert!(Lang::all().contains(&Lang::Other(i as u16)));
+            assert_eq!(match_tag("ar-SA"), Lang::Other(i as u16));
+            assert_eq!(match_tag("ar-EG"), Lang::Other(i as u16));
+            assert_eq!(match_tag("ar"), Lang::Other(i as u16));
+        }
+        assert_eq!(match_tag("he-IL"), Lang::En);
         if let Some(i) = LOCALES.iter().position(|l| l.0 == "de-DE") {
             assert_eq!(match_tag("de-AT"), Lang::Other(i as u16));
         }
