@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize, IServiceProvider,
@@ -2369,11 +2371,56 @@ pub struct SystemMetrics {
     pub battery_charging: bool,
     pub volume_pct: u8,
     pub volume_muted: bool,
+    pub net_down_bps: u64,
+    pub net_up_bps: u64,
     pub drives: Vec<DriveMetric>,
 }
 
 static LAST_CPU: std::sync::LazyLock<std::sync::Mutex<Option<(u64, u64)>>> =
     std::sync::LazyLock::new(Default::default);
+static LAST_NET: std::sync::LazyLock<std::sync::Mutex<Option<(Instant, u64, u64)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn read_network_bps() -> (u64, u64) {
+    let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    if unsafe { GetIfTable2(&mut table_ptr) }.is_err() || table_ptr.is_null() {
+        return (0, 0);
+    }
+    let (mut rx_total, mut tx_total) = (0u64, 0u64);
+    unsafe {
+        let count = (*table_ptr).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), count);
+        for row in rows {
+            // Skip loopback (type 24) and down interfaces
+            if row.Type == 24 || row.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            // Only count physical/active interfaces with real traffic
+            if row.InterfaceAndOperStatusFlags._bitfield & 0x01 == 0 {
+                continue;
+            }
+            rx_total = rx_total.saturating_add(row.InOctets);
+            tx_total = tx_total.saturating_add(row.OutOctets);
+        }
+        FreeMibTable(table_ptr.cast());
+    }
+    let now = Instant::now();
+    let mut prev = LAST_NET.lock().unwrap_or_else(|e| e.into_inner());
+    let res = if let Some((t0, prx, ptx)) = *prev {
+        let dt = now.duration_since(t0).as_secs_f64();
+        if dt >= 0.25 {
+            let down = (rx_total.saturating_sub(prx) as f64 / dt) as u64;
+            let up = (tx_total.saturating_sub(ptx) as f64 / dt) as u64;
+            (down, up)
+        } else {
+            (0, 0)
+        }
+    } else {
+        (0, 0)
+    };
+    *prev = Some((now, rx_total, tx_total));
+    res
+}
 
 fn ft_u64(ft: FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
@@ -2436,6 +2483,7 @@ pub fn read_system_metrics() -> SystemMetrics {
             DriveMetric { label, used_gb, total_gb, used_pct }
         })
         .collect();
+    let (net_down_bps, net_up_bps) = read_network_bps();
     SystemMetrics {
         cpu_pct,
         ram_pct,
@@ -2446,6 +2494,8 @@ pub fn read_system_metrics() -> SystemMetrics {
         battery_charging: bat.charging,
         volume_pct: crate::sysstatus::audio::percent(aud.volume),
         volume_muted: aud.muted,
+        net_down_bps,
+        net_up_bps,
         drives,
     }
 }
