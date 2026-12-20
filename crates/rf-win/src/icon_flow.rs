@@ -12,10 +12,18 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize, IServiceProvider,
+};
+use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
+use windows::Win32::System::Memory::{
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
@@ -27,10 +35,11 @@ use windows::Win32::UI::Shell::{
     ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetCursorPos, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SystemParametersInfoW, WindowFromPoint,
+    FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetWindowThreadProcessId,
+    SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SystemParametersInfoW,
+    WindowFromPoint,
 };
-use windows::core::Interface;
+use windows::core::{Interface, w};
 
 // -------------------------------------------------------------------------------------------------
 // Geometry & Models
@@ -2067,117 +2076,364 @@ pub fn stop_dance() {
     DANCE_ACTIVE.store(false, Ordering::SeqCst);
 }
 
-/// Starts the lightweight background Hover Dance loop (Desktop Icon Toy style).
-/// Safe: pauses during clicks/drags, pauses during shape animations, and always restores the icon to its exact home.
+const LVM_GETITEMCOUNT: u32 = 0x1004;
+const LVM_GETITEMPOSITION: u32 = 0x1010;
+const LVM_SETITEMPOSITION32: u32 = 0x1031;
+
+fn find_desktop_listview() -> Option<HWND> {
+    unsafe {
+        if let Ok(progman) = FindWindowW(w!("Progman"), None) {
+            if let Ok(def) = FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None) {
+                if let Ok(lv) = FindWindowExW(Some(def), None, w!("SysListView32"), None) {
+                    return Some(lv);
+                }
+            }
+        }
+        let mut worker: Option<HWND> = None;
+        loop {
+            match FindWindowExW(None, worker, w!("WorkerW"), None) {
+                Ok(w_hwnd) if !w_hwnd.0.is_null() => {
+                    if let Ok(def) = FindWindowExW(Some(w_hwnd), None, w!("SHELLDLL_DefView"), None) {
+                        if let Ok(lv) = FindWindowExW(Some(def), None, w!("SysListView32"), None) {
+                            return Some(lv);
+                        }
+                    }
+                    worker = Some(w_hwnd);
+                }
+                _ => break,
+            }
+        }
+        None
+    }
+}
+
+struct RemotePointBuf {
+    proc: windows::Win32::Foundation::HANDLE,
+    mem: *mut std::ffi::c_void,
+}
+
+impl RemotePointBuf {
+    fn new(lv: HWND) -> Option<Self> {
+        unsafe {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(lv, Some(&mut pid));
+            if pid == 0 {
+                return None;
+            }
+            let proc = OpenProcess(
+                PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE,
+                false,
+                pid,
+            )
+            .ok()?;
+            let mem = VirtualAllocEx(
+                proc,
+                None,
+                std::mem::size_of::<POINT>(),
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            );
+            if mem.is_null() {
+                let _ = CloseHandle(proc);
+                return None;
+            }
+            Some(Self { proc, mem })
+        }
+    }
+
+    fn read_positions(&self, lv: HWND) -> Vec<(usize, POINT)> {
+        unsafe {
+            let count = SendMessageW(lv, LVM_GETITEMCOUNT, Some(WPARAM(0)), Some(LPARAM(0))).0 as usize;
+            let mut out = Vec::with_capacity(count);
+            for i in 0..count {
+                let ok = SendMessageW(
+                    lv,
+                    LVM_GETITEMPOSITION,
+                    Some(WPARAM(i)),
+                    Some(LPARAM(self.mem as isize)),
+                )
+                .0 != 0;
+                if ok {
+                    let mut pt = POINT::default();
+                    let mut read = 0usize;
+                    if ReadProcessMemory(
+                        self.proc,
+                        self.mem,
+                        (&mut pt as *mut POINT).cast(),
+                        std::mem::size_of::<POINT>(),
+                        Some(&mut read),
+                    )
+                    .is_ok()
+                        && read == std::mem::size_of::<POINT>()
+                    {
+                        out.push((i, pt));
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    fn set_pos(&self, lv: HWND, index: usize, x: i32, y: i32) {
+        unsafe {
+            let pt = POINT { x, y };
+            let mut written = 0usize;
+            if WriteProcessMemory(
+                self.proc,
+                self.mem,
+                (&pt as *const POINT).cast(),
+                std::mem::size_of::<POINT>(),
+                Some(&mut written),
+            )
+            .is_ok()
+            {
+                let _ = SendMessageW(
+                    lv,
+                    LVM_SETITEMPOSITION32,
+                    Some(WPARAM(index)),
+                    Some(LPARAM(self.mem as isize)),
+                );
+            }
+        }
+    }
+}
+
+impl Drop for RemotePointBuf {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.mem.is_null() {
+                let _ = VirtualFreeEx(self.proc, self.mem, 0, MEM_RELEASE);
+            }
+            let _ = CloseHandle(self.proc);
+        }
+    }
+}
+
+/// Starts the ultra-smooth, zero-lag Hover Dance loop directly on the desktop's `SysListView32`
+/// (`LVM_SETITEMPOSITION32`), just like Desktop Icon Toy.
 pub fn start_dance() {
     let my_gen = DANCE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     DANCE_ACTIVE.store(true, Ordering::SeqCst);
     DANCE_RELOAD.store(false, Ordering::SeqCst);
 
     std::thread::spawn(move || {
-        let _com = init_com();
-        let Ok(mut session) = DesktopSession::open() else {
+        // Clear auto-arrange / snap-to-grid once via COM so free-form dance offsets are honored.
+        {
+            let _com = init_com();
+            if let Ok(session) = DesktopSession::open() {
+                session.prepare_writable();
+            }
+        }
+
+        let Some(lv) = find_desktop_listview() else {
+            if DANCE_GEN.load(Ordering::SeqCst) == my_gen {
+                DANCE_ACTIVE.store(false, Ordering::SeqCst);
+            }
+            return;
+        };
+        let Some(remote) = RemotePointBuf::new(lv) else {
             if DANCE_GEN.load(Ordering::SeqCst) == my_gen {
                 DANCE_ACTIVE.store(false, Ordering::SeqCst);
             }
             return;
         };
 
-        let mut homes: Vec<IconPlacement> = session
-            .icons
-            .iter()
-            .map(|i| IconPlacement { key: i.key.clone(), name: i.name.clone(), x: i.x, y: i.y })
-            .collect();
-        let mut active_idx: Option<usize> = None;
+        let mut homes = remote.read_positions(lv);
+        let mut active: Option<(usize, POINT)> = None;
         let mut step: u64 = 0;
 
-        let restore_active = |session: &mut DesktopSession, homes: &[IconPlacement], active_idx: &mut Option<usize>| {
-            if let Some(idx) = active_idx.take() {
-                if let Some(home) = homes.get(idx) {
-                    let _ = session.apply(std::slice::from_ref(home));
-                }
+        let restore_active = |active: &mut Option<(usize, POINT)>| {
+            if let Some((idx, home)) = active.take() {
+                remote.set_pos(lv, idx, home.x, home.y);
             }
         };
 
         while DANCE_ACTIVE.load(Ordering::SeqCst) && DANCE_GEN.load(Ordering::SeqCst) == my_gen {
-            // Pause cleanly while a full shape animation is running.
             if is_animating() {
-                active_idx = None;
+                active = None;
                 std::thread::sleep(Duration::from_millis(120));
                 continue;
             }
 
             if DANCE_RELOAD.swap(false, Ordering::SeqCst) {
-                active_idx = None;
-                if let Ok(fresh) = DesktopSession::open() {
-                    session = fresh;
-                    homes = session
-                        .icons
-                        .iter()
-                        .map(|i| IconPlacement { key: i.key.clone(), name: i.name.clone(), x: i.x, y: i.y })
-                        .collect();
-                }
+                active = None;
+                homes = remote.read_positions(lv);
             }
 
-            // Never interfere with dragging, clicking, or context menu.
+            // Never interfere with dragging, clicking, or right-click menus.
             if mouse_buttons_pressed() {
-                restore_active(&mut session, &homes, &mut active_idx);
+                restore_active(&mut active);
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            }
+
+            let mut screen_pt = POINT::default();
+            let got = unsafe { GetCursorPos(&mut screen_pt).is_ok() };
+            if !got || !is_cursor_over_desktop(screen_pt) {
+                restore_active(&mut active);
                 std::thread::sleep(Duration::from_millis(90));
                 continue;
             }
 
-            let mut pt = POINT::default();
-            let got = unsafe { GetCursorPos(&mut pt).is_ok() };
-            if !got || !is_cursor_over_desktop(pt) {
-                restore_active(&mut session, &homes, &mut active_idx);
-                std::thread::sleep(Duration::from_millis(110));
-                continue;
+            // Convert screen cursor to exact SysListView32 client coordinates (DPI-accurate!).
+            let mut client_pt = screen_pt;
+            unsafe {
+                let _ = ScreenToClient(lv, &mut client_pt);
             }
 
-            // Find closest icon center (icon top-left + ~36px half-cell offset).
-            let mut best: Option<(usize, f64)> = None;
-            for (idx, h) in homes.iter().enumerate() {
-                let cx = (h.x + 36) as f64;
-                let cy = (h.y + 36) as f64;
-                let dist = ((pt.x as f64 - cx).powi(2) + (pt.y as f64 - cy).powi(2)).sqrt();
-                if dist <= 48.0 && best.map_or(true, |(_, bd)| dist < bd) {
-                    best = Some((idx, dist));
+            let mut best: Option<(usize, POINT, f64)> = None;
+            for &(idx, home) in &homes {
+                let cx = (home.x + 36) as f64;
+                let cy = (home.y + 32) as f64;
+                let dist = ((client_pt.x as f64 - cx).powi(2) + (client_pt.y as f64 - cy).powi(2)).sqrt();
+                if dist <= 52.0 && best.map_or(true, |(_, _, bd)| dist < bd) {
+                    best = Some((idx, home, dist));
                 }
             }
 
-            match best.map(|(i, _)| i) {
-                Some(idx) => {
-                    if active_idx != Some(idx) {
-                        restore_active(&mut session, &homes, &mut active_idx);
-                        active_idx = Some(idx);
+            match best {
+                Some((idx, home, _)) => {
+                    if active.map(|(a, _)| a) != Some(idx) {
+                        restore_active(&mut active);
+                        active = Some((idx, home));
                         step = 0;
                     }
-                    let home = &homes[idx];
                     let style = dance_style();
                     let amp = dance_intensity() as i32;
                     let (dx, dy) = dance_offset(style, step, amp);
                     step = step.wrapping_add(1);
-                    let moved = IconPlacement {
-                        key: home.key.clone(),
-                        name: home.name.clone(),
-                        x: home.x + dx,
-                        y: home.y + dy,
-                    };
-                    let _ = session.apply(std::slice::from_ref(&moved));
-                    std::thread::sleep(Duration::from_millis(48));
+                    remote.set_pos(lv, idx, home.x + dx, home.y + dy);
+                    std::thread::sleep(Duration::from_millis(33));
                 }
                 None => {
-                    restore_active(&mut session, &homes, &mut active_idx);
-                    std::thread::sleep(Duration::from_millis(75));
+                    restore_active(&mut active);
+                    std::thread::sleep(Duration::from_millis(55));
                 }
             }
         }
 
-        restore_active(&mut session, &homes, &mut active_idx);
+        restore_active(&mut active);
         if DANCE_GEN.load(Ordering::SeqCst) == my_gen {
             DANCE_ACTIVE.store(false, Ordering::SeqCst);
         }
     });
+}
+
+// -------------------------------------------------------------------------------------------------
+// Desktop Gadgets (8GadgetPack / Windows Sidebar) Integration
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct InstalledGadget {
+    pub name: String,
+    pub folder_name: String,
+    pub path: PathBuf,
+}
+
+fn sidebar_exe() -> PathBuf {
+    PathBuf::from(r"C:\Program Files\Windows Sidebar\sidebar.exe")
+}
+
+fn gadgetpack_exe() -> PathBuf {
+    PathBuf::from(r"C:\Program Files\Windows Sidebar\8GadgetPack.exe")
+}
+
+pub fn gadgets_installed() -> bool {
+    sidebar_exe().exists()
+}
+
+pub fn gadgets_running() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq sidebar.exe", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("sidebar.exe"))
+}
+
+pub fn list_installed_gadgets() -> Vec<InstalledGadget> {
+    let mut dirs = vec![
+        PathBuf::from(r"C:\Program Files\Windows Sidebar\Gadgets"),
+        PathBuf::from(r"C:\Program Files\Windows Sidebar\Shared Gadgets"),
+    ];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join(r"Microsoft\Windows Sidebar\Gadgets"));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let folder_name = entry.file_name().to_string_lossy().into_owned();
+            if !folder_name.to_ascii_lowercase().ends_with(".gadget") {
+                continue;
+            }
+            let lower = folder_name.to_ascii_lowercase();
+            if !seen.insert(lower) {
+                continue;
+            }
+            let name = parse_gadget_xml_name(&path)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    folder_name
+                        .trim_end_matches(".gadget")
+                        .trim_end_matches(".Gadget")
+                        .replace('_', " ")
+                });
+            out.push(InstalledGadget { name, folder_name, path });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    out
+}
+
+fn parse_gadget_xml_name(dir: &std::path::Path) -> Option<String> {
+    let xml = std::fs::read_to_string(dir.join("gadget.xml")).ok()?;
+    let start = xml.find("<name>")? + 6;
+    let end = xml[start..].find("</name>")?;
+    Some(xml[start..start + end].trim().to_string())
+}
+
+pub fn open_gadgets_gallery() -> anyhow::Result<()> {
+    let exe = sidebar_exe();
+    if !exe.exists() {
+        anyhow::bail!("8GadgetPack غير مثبت في C:\\Program Files\\Windows Sidebar");
+    }
+    std::process::Command::new(exe).arg("/showGadgets").spawn()?;
+    Ok(())
+}
+
+pub fn open_8gadgetpack_tools() -> anyhow::Result<()> {
+    let exe = gadgetpack_exe();
+    if !exe.exists() {
+        return open_gadgets_gallery();
+    }
+    std::process::Command::new(exe).spawn()?;
+    Ok(())
+}
+
+pub fn start_gadgets_sidebar() -> anyhow::Result<()> {
+    let exe = sidebar_exe();
+    if !exe.exists() {
+        anyhow::bail!("8GadgetPack غير مثبت");
+    }
+    std::process::Command::new(exe).spawn()?;
+    Ok(())
+}
+
+pub fn stop_gadgets_sidebar() -> anyhow::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/IM", "sidebar.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    Ok(())
 }
 
 // -------------------------------------------------------------------------------------------------

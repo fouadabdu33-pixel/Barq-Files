@@ -6653,29 +6653,97 @@ fn download_update_now(cx: &mut App) {
 }
 
 const REPO_URL: &str = "https://github.com/fouadabdu33-pixel/Barq-Files";
-const SITE_URL: &str = "https://github.com/fouadabdu33-pixel/Barq-Files";
-const DISCORD_URL: &str = "https://discord.gg/rustyfiles";
+const SITE_URL: &str = "https://nibrasalraedoon.com/";
 const ISSUES_URL: &str = "https://github.com/fouadabdu33-pixel/Barq-Files/issues/new";
 const RELEASES_URL: &str = "https://github.com/fouadabdu33-pixel/Barq-Files/releases";
 
-/// The About page's top: Barq Files logo and name.
+fn decode_png_asset(bytes: &[u8]) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
+    let mut rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    for px in rgba.pixels_mut() {
+        px.0.swap(0, 2); // RGBA -> BGRA for GPUI
+    }
+    Some(std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(rgba)])))
+}
+
+fn barq_icon_image() -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
+    static IMG: std::sync::OnceLock<Option<std::sync::Arc<gpui_kit::RenderImage>>> = std::sync::OnceLock::new();
+    IMG.get_or_init(|| decode_png_asset(include_bytes!("../assets/rustyfiles.png"))).clone()
+}
+
+fn nibras_logo_image() -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
+    static IMG: std::sync::OnceLock<Option<std::sync::Arc<gpui_kit::RenderImage>>> = std::sync::OnceLock::new();
+    IMG.get_or_init(|| decode_png_asset(include_bytes!("../assets/nibras-logo.png"))).clone()
+}
+
+/// The About page's top: Barq Files icon & name + Nibras Al-Raedoon developer banner.
 fn about_wordmark(p: &Palette) -> AnyElement {
     let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
-    h_flex()
+    let gold: Hsla = gpui_kit::rgb(0xF59E0B).into();
+    let barq_header = h_flex()
         .px_1()
         .pt_2()
-        .pb_3()
+        .pb_2()
         .gap_3()
         .items_center()
-        .child(Icon::new(L::Zap).size(px(28.)).text_color(cyan))
+        .children(barq_icon_image().map(|im| gpui_kit::img(im).size(px(48.)).rounded(px(10.))))
         .child(
-            h_flex()
-                .gap_1p5()
-                .items_baseline()
-                .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(p.text).child("Barq"))
-                .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(cyan).child("Files")),
+            v_flex()
+                .gap(px(2.))
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .items_baseline()
+                        .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(p.text).child("Barq"))
+                        .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(cyan).child("Files")),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .child("مدير ملفات فائق السرعة بواجهة عربية متكاملة، نسخ بأسلوب TeraCopy، وأشكال وحركة أيقونات سطح المكتب"),
+                ),
+        );
+
+    let nibras_card = h_flex()
+        .id("about-nibras-card")
+        .w_full()
+        .p_3p5()
+        .gap_3p5()
+        .items_center()
+        .rounded(theme::RADIUS)
+        .bg(p.card_bg)
+        .border_1()
+        .border_color(gold.opacity(0.45))
+        .children(nibras_logo_image().map(|im| {
+            div()
+                .flex_shrink_0()
+                .p_1p5()
+                .rounded(theme::RADIUS_SM)
+                .bg(gpui_kit::rgba(0xFFFFFF12))
+                .child(gpui_kit::img(im).w(px(62.)).h(px(48.)).object_fit(gpui_kit::ObjectFit::Contain))
+        }))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.text)
+                        .child("هذا البرنامج من تطوير شركة نبراس الرائد"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .child("شركة نبراس الرائد للتطوير والحلول التقنية — nibrasalraedoon.com"),
+                ),
         )
-        .into_any_element()
+        .child(button("nibras-site-btn", p, "زيارة الموقع", |_, _| open_url(SITE_URL)));
+
+    v_flex().w_full().gap_2p5().pb_2().child(barq_header).child(nibras_card).into_any_element()
 }
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
@@ -6718,19 +6786,17 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("Barq Files {ver}")))),
         ),
         update_card(p, &s),
+        section(p, "شركة نبراس الرائد"),
+        link_row(p, "site", L::Globe, "الموقع الرسمي — شركة نبراس الرائد", Some("https://nibrasalraedoon.com/"), |_, _| open_url(SITE_URL)),
         section(p, "GitHub"),
-        link_row(p, "gh-star", L::Star, t!("GitHub'da yıldız ver"), Some(t!("rustyfiles işinize yarıyorsa başkalarının da bulmasına yardım eder.")), |_, _| open_url(REPO_URL)),
-        link_row(p, "coffee", L::Coffee, t!("Geliştiriciye bir kahve ısmarla"), Some(t!("rustyfiles'ı tek başıma geliştiriyorum; her destek, devam etmeme yardım eder.")), |_, _| open_url(crate::installer::DONATE)),
+        link_row(p, "gh-star", L::Star, t!("GitHub'da yıldız ver"), Some("fouadabdu33-pixel/Barq-Files"), |_, _| open_url(REPO_URL)),
         link_row(p, "gh-issue", L::MessageSquare, t!("Hata bildir ya da öneride bulun"), None, |_, _| open_url(ISSUES_URL)),
         link_row(p, "gh-notes", L::ScrollText, t!("Sürüm notları"), None, |_, _| open_url(RELEASES_URL)),
-        section(p, t!("Topluluk")),
-        link_row(p, "site", L::Globe, t!("Web sitesi"), Some("rustyfiles.com"), |_, _| open_url(SITE_URL)),
-        link_row(p, "discord", L::Users, t!("Discord sunucusu"), Some(t!("Soru sor, fikir paylaş, yeni sürümlerden haberdar ol.")), |_, _| open_url(DISCORD_URL)),
         div()
             .px_1()
             .text_xs()
             .text_color(p.text_secondary)
-            .child(t!("Rust + GPUI ile yazılmış, hiç donmayan hafif dosya yöneticisi."))
+            .child("Barq Files — من تطوير شركة نبراس الرائد (nibrasalraedoon.com)")
             .into_any_element(),
         section(p, t!("Yardım ve destek")),
         // in rustyfiles itself: it is a file manager, and the folder opened in File Explorer even with rustyfiles as the default

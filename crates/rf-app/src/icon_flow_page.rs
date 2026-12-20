@@ -12,8 +12,8 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_win::icon_flow::{
-    self, AnimConfig, AnimEffect, DanceStyle, DesktopIcon, DesktopSnapshot, FlowRect, LayoutParams,
-    SHAPES, SavedProfile, ShapeCategory,
+    self, AnimConfig, AnimEffect, DanceStyle, DesktopIcon, DesktopSnapshot, FlowRect,
+    InstalledGadget, LayoutParams, SHAPES, SavedProfile, ShapeCategory,
 };
 
 use crate::theme::{self, Palette};
@@ -27,6 +27,8 @@ struct FlowUiState {
     anim: AnimConfig,
     locked: HashSet<String>,
     profiles: Vec<SavedProfile>,
+    gadgets: Vec<InstalledGadget>,
+    gadgets_installed: bool,
     status: Option<String>,
 }
 
@@ -41,6 +43,8 @@ impl Default for FlowUiState {
             anim: AnimConfig::default(),
             locked: HashSet::new(),
             profiles: icon_flow::load_profiles(),
+            gadgets: icon_flow::list_installed_gadgets(),
+            gadgets_installed: icon_flow::gadgets_installed(),
             status: None,
         }
     }
@@ -940,6 +944,122 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         );
     }
 
+    // 7. Desktop Gadgets (8GadgetPack / Windows Sidebar) Panel
+    let gadgets_gallery_btn = action_btn("iflow-gad-gallery", p, L::LayoutGrid, "معرض الأدوات (إضافة لسطح المكتب)", 1, move |_, _| {
+        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        g.status = Some(match icon_flow::open_gadgets_gallery() {
+            Ok(()) => "تم فتح معرض أدوات سطح المكتب (Gadgets) ✓".into(),
+            Err(e) => format!("تعذر فتح المعرض: {e}"),
+        });
+    });
+    let gadgets_tools_btn = action_btn("iflow-gad-tools", p, L::Settings, "إعدادات 8GadgetPack", 0, move |_, _| {
+        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        g.status = Some(match icon_flow::open_8gadgetpack_tools() {
+            Ok(()) => "تم فتح إدارة 8GadgetPack ✓".into(),
+            Err(e) => format!("تعذر فتح 8GadgetPack: {e}"),
+        });
+    });
+    let gadgets_start_btn = action_btn("iflow-gad-start", p, L::Play, "تشغيل الأدوات", 0, move |_, _| {
+        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        g.status = Some(match icon_flow::start_gadgets_sidebar() {
+            Ok(()) => "تم تشغيل شريط أدوات سطح المكتب (Sidebar) ✓".into(),
+            Err(e) => format!("تعذر التشغيل: {e}"),
+        });
+    });
+    let gadgets_stop_btn = action_btn("iflow-gad-stop", p, L::Square, "إيقاف الأدوات", 2, move |_, _| {
+        let _ = icon_flow::stop_gadgets_sidebar();
+        STATE.lock().unwrap_or_else(|e| e.into_inner()).status = Some("تم إيقاف أدوات سطح المكتب (Sidebar) ✓".into());
+    });
+
+    let mut gadgets_chips = h_flex().w_full().flex_wrap().gap_1();
+    for (gidx, gad) in st.gadgets.iter().enumerate() {
+        let gname = gad.name.clone();
+        gadgets_chips = gadgets_chips.child(
+            div()
+                .id(("iflow-gad-chip", gidx))
+                .px_2()
+                .py(px(3.))
+                .rounded(theme::RADIUS_SM)
+                .bg(p.content_bg.opacity(0.65))
+                .border_1()
+                .border_color(p.border)
+                .text_size(px(11.))
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover).border_color(cyan.opacity(0.6)))
+                .child(gname.clone())
+                .on_click(move |_, w, _| {
+                    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    g.status = Some(match icon_flow::open_gadgets_gallery() {
+                        Ok(()) => format!("تم فتح معرض الأدوات لإضافة ({gname}) على سطح المكتب ✓"),
+                        Err(e) => format!("تعذر فتح المعرض: {e}"),
+                    });
+                    w.refresh();
+                }),
+        );
+    }
+
+    let gadgets_panel = v_flex()
+        .w_full()
+        .p_3()
+        .gap_2()
+        .rounded(theme::RADIUS_SM)
+        .bg(p.content_bg.opacity(0.50))
+        .border_1()
+        .border_color(cyan.opacity(0.35))
+        .child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(Icon::new(L::LayoutGrid).size(px(16.)).text_color(cyan))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.text)
+                                .child("أدوات سطح المكتب — Desktop Gadgets (8GadgetPack)"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .child(if st.gadgets_installed {
+                                    format!(
+                                        "متصل بـ 8GadgetPack · {} أداة مثبتة (المعالج، البطارية، الصوت، الساعة، الطقس وغيرها)",
+                                        st.gadgets.len()
+                                    )
+                                } else {
+                                    "8GadgetPack غير مثبت بعد على هذا الجهاز".into()
+                                }),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_1p5()
+                .child(gadgets_gallery_btn)
+                .child(gadgets_tools_btn)
+                .child(gadgets_start_btn)
+                .child(gadgets_stop_btn),
+        )
+        .when(!st.gadgets.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("iflow-gad-list")
+                    .w_full()
+                    .max_h(px(110.))
+                    .overflow_y_scroll()
+                    .child(gadgets_chips),
+            )
+        });
+
     let refresh_btn = action_btn("iflow-refresh", p, L::RefreshCw, "تحديث الأيقونات", 0, move |w, cx| {
         refresh_snapshot_bg(Some(w.window_handle()), cx);
     });
@@ -1080,6 +1200,8 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_secondary).child("الملفات الشخصية (الترتيبات المحفوظة)"))
                 .child(profiles_row),
         )
+        // Desktop Gadgets (8GadgetPack)
+        .child(gadgets_panel)
         .into_any_element()
 }
 
@@ -1092,6 +1214,8 @@ struct FlowView {
     anim: AnimConfig,
     locked: HashSet<String>,
     profiles: Vec<SavedProfile>,
+    gadgets: Vec<InstalledGadget>,
+    gadgets_installed: bool,
     status: Option<String>,
 }
 
@@ -1105,6 +1229,8 @@ impl FlowUiState {
             anim: self.anim,
             locked: self.locked.clone(),
             profiles: self.profiles.clone(),
+            gadgets: self.gadgets.clone(),
+            gadgets_installed: self.gadgets_installed,
             status: self.status.clone(),
         }
     }
