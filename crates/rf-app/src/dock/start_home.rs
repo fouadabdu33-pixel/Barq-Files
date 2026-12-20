@@ -57,32 +57,30 @@ pub(super) fn rec_line(when: When, date: &str, w: Words) -> String {
     }
 }
 
-/// Reads the recently installed apps (shown first) and recent documents, newest first.
+/// Reads the recently installed apps (for the top grid, with their install date/time) and recent documents (for "Önerilenler").
 /// Blocks (the disk, the shell thread): a worker thread.
-fn read_recs(apps: Arc<Vec<AppEntry>>) -> Vec<(Pick, String)> {
+fn read_recs(apps: Arc<Vec<AppEntry>>) -> (Vec<(Pick, String)>, Vec<(Pick, String)>) {
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let day = |ms: i64| toasts::local_day(ms.div_euclid(1000));
-    // Show up to 4 newest installed apps first, then fill the remaining slots with recent files.
-    let app_picks = startrecent::choose(startrecent::recent_app_candidates(&apps, 4), now_ms, 4, day, startrecent::still_there);
-    let file_limit = startrecent::LIMIT.saturating_sub(app_picks.len());
-    let file_picks = if file_limit > 0 {
-        startrecent::choose(startrecent::recent_candidates(), now_ms, file_limit, day, startrecent::still_there)
-    } else {
-        Vec::new()
-    };
-    let mut picks = app_picks;
-    picks.extend(file_picks);
-    if picks.is_empty() {
-        return Vec::new();
-    }
+    let today = day(now_ms);
     let f = clock::system_formats();
-    picks
+    let fmt = |p: Pick| {
+        let date = toasts::local_clock(p.at_ms.div_euclid(1000)).map(|t| clock::format_pattern(&f.date, &t, &f.am, &f.pm)).unwrap_or_default();
+        (p, date)
+    };
+    let app_picks: Vec<(Pick, String)> = startrecent::choose(startrecent::recent_app_candidates(&apps, 12), now_ms, 12, day, startrecent::still_there)
         .into_iter()
-        .map(|p| {
-            let date = toasts::local_clock(p.at_ms.div_euclid(1000)).map(|t| clock::format_pattern(&f.date, &t, &f.am, &f.pm)).unwrap_or_default();
-            (p, date)
+        .map(|mut p| {
+            // Show when each app was installed (e.g. "2 h ago", "Yesterday", "18/12/2026") instead of static "Recently added".
+            p.when = When::Ago(toasts::ago((now_ms - p.at_ms) / 1000, today, day(p.at_ms)));
+            fmt(p)
         })
-        .collect()
+        .collect();
+    let file_picks: Vec<(Pick, String)> = startrecent::choose(startrecent::recent_candidates(), now_ms, startrecent::LIMIT, day, startrecent::still_there)
+        .into_iter()
+        .map(fmt)
+        .collect();
+    (app_picks, file_picks)
 }
 
 fn heading(text: &'static str, color: Hsla) -> Div {
@@ -112,13 +110,14 @@ impl StartView {
         let apps = self.apps.clone();
         let work = cx.background_spawn(async move { read_recs(apps) });
         self._recs_task = Some(cx.spawn(async move |this, cx| {
-            let read = work.await;
+            let (app_read, file_read) = work.await;
             let _ = this.update(cx, |me, cx| {
                 if !me.shown {
                     return;
                 }
                 let words = Words::current();
-                me.recs = read.into_iter().map(|(pick, date)| RecEntry { line: rec_line(pick.when, &date, words).into(), pick }).collect();
+                me.recent_apps = app_read.into_iter().map(|(pick, date)| RecEntry { line: rec_line(pick.when, &date, words).into(), pick }).collect();
+                me.recs = file_read.into_iter().map(|(pick, date)| RecEntry { line: rec_line(pick.when, &date, words).into(), pick }).collect();
                 me.recs_loaded = true;
                 cx.notify();
             });
@@ -423,16 +422,93 @@ impl StartView {
             block.child(div().h(px(page::HEAD_H)).flex().items_center().child(heading(t!("Önerilenler"), text))).child(col).into_any_element()
         });
 
+        // Top section: recently installed apps ("التطبيقات الحديثة") with install date/time under each app.
+        let recent_apps_heading = if crate::i18n::active().code() == "ar" {
+            "\u{2067}التطبيقات الحديثة\u{2069}"
+        } else if crate::i18n::is_tr() {
+            "Son yüklenen uygulamalar"
+        } else {
+            "Recent apps"
+        };
+        let top_grid: AnyElement = if !self.recent_apps.is_empty() {
+            let entries: Vec<RecEntry> = self.recent_apps.iter().take(12).cloned().collect();
+            let mut rows = v_flex().id("recent-apps-grid").w_full().flex_shrink_0().h(px(layout.rows as f32 * page::TILE_H));
+            for (r, row_items) in entries.chunks(page::COLS).enumerate() {
+                let mut line = h_flex().h(px(page::TILE_H)).flex_shrink_0();
+                for (c, entry) in row_items.iter().enumerate() {
+                    let j = r * page::COLS + c;
+                    let icon = match &entry.pick.source {
+                        Source::File(path) => self.picture(rec_key(path), IconSource::File(path.clone()), &entry.pick.name, 32.0, pal, cx),
+                        Source::App(id) => self.app_picture(&AppEntry { id: id.clone(), name: entry.pick.name.clone() }, 32.0, pal, cx),
+                    };
+                    let app_pick = entry.pick.clone();
+                    line = line.child(
+                        v_flex()
+                            .id(("recent-app", j))
+                            .w(px(CELL_W))
+                            .h(px(page::TILE_H))
+                            .px(px(4.))
+                            .py(px(6.))
+                            .gap(px(2.))
+                            .items_center()
+                            .justify_start()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hover))
+                            .child(icon)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_center()
+                                    .text_xs()
+                                    .text_color(text)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(crate::rtl::display_text(&entry.pick.name)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_center()
+                                    .text_size(px(10.))
+                                    .text_color(secondary)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(entry.line.clone()),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.live() {
+                                    return;
+                                }
+                                match app_pick.source.clone() {
+                                    Source::App(id) => this.activate_app(AppEntry { id, name: app_pick.name.clone() }, How::Open, cx),
+                                    Source::File(path) => {
+                                        Self::open_in_shell(path);
+                                        this.finish(cx);
+                                    }
+                                }
+                            })),
+                    );
+                }
+                rows = rows.child(line);
+            }
+            rows.into_any_element()
+        } else {
+            grid.into_any_element()
+        };
+
         // (an open folder stands over the page: the page fades out under it, so that the folder's glass shows the glass and not the tiles)
         let folder_open = self.folder.is_some();
         v_flex()
             .size_full()
             .px(px(PAD))
             .when(folder_open, |d| d.opacity(0.08))
-            .when(!self.overview || pins > 0, |d| d
-                .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Sabitlenenler"), text))
+            .when(!self.overview || pins > 0 || !self.recent_apps.is_empty(), |d| d
+                .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(recent_apps_heading, text))
                     .when(!self.overview, |h| h.child(self.page_button("start-all", t!("Tümü"), false, pal, theme, cx, |this, window, cx| this.set_page(Page::All, window, cx)))))
-                .child(grid))
+                .child(top_grid))
             .children(recommended)
             .when(self.overview, |d| d.child(self.apps_section(pal, theme, true, pins > 0, cx)))
             .into_any_element()

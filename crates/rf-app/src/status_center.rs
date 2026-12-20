@@ -526,6 +526,8 @@ pub(crate) struct OpView {
     /// The strip's sentence ("12 öğe kopyalanıyor: Belgeler"), the title when there is no better one.
     pub words: String,
     pub title: String,
+    pub done: u32,
+    pub total: u32,
     pub current: Option<String>,
     pub phase: OpPhase,
     /// `None` while the total is unknown.
@@ -570,6 +572,8 @@ impl OpState {
             id: self.id,
             words: self.words.clone().unwrap_or_else(|| self.title.clone()),
             title: self.title.clone(),
+            done: self.done,
+            total: self.total,
             current: self.current.clone(),
             phase: self.phase.clone(),
             frac: fraction_of(self.done, self.total, b),

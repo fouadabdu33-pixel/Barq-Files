@@ -625,14 +625,32 @@ impl Sink {
         if self.tracker.cancel.load(Ordering::Relaxed) { Err(E_ABORT.into()) } else { Ok(()) }
     }
     fn record(&self, hr: HRESULT, src: Ref<IShellItem>, created: Ref<IShellItem>) {
+        let src_path = fs_path(src);
+        let name = src_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let size = src_path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len());
         if hr.is_err() {
-            self.tracker.failures.lock().unwrap().push((hr, fs_path(src)));
+            if !name.is_empty() {
+                self.tracker.record_file(name, size, FileLogKind::Failed(format!("0x{:08X}", hr.0 as u32)));
+            }
+            self.tracker.failures.lock().unwrap().push((hr, src_path));
             return;
         }
-        {
-            if let (Some(a), Some(b)) = (fs_path(src), fs_path(created)) {
-                self.tracker.results.lock().unwrap().push((a, b));
+        let dst_path = fs_path(created);
+        if let (Some(a), Some(b)) = (src_path, dst_path) {
+            if !name.is_empty() {
+                self.tracker.record_file(name, size, FileLogKind::Copied);
             }
+            self.tracker.results.lock().unwrap().push((a, b));
+        } else if !name.is_empty() {
+            self.tracker.record_file(name, size, FileLogKind::Skipped);
         }
     }
     fn item(&self, item: Ref<IShellItem>) {

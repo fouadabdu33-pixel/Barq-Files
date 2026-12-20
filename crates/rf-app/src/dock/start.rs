@@ -203,6 +203,8 @@ pub struct StartView {
     /// "Önerilenler": the entries with their second lines, whether the section is switched on (read from the settings at each opening)
     /// and whether this opening's reading has come.
     recs: Vec<home::RecEntry>,
+    /// Recently installed apps shown in the top grid ("التطبيقات الحديثة") with their install time.
+    recent_apps: Vec<home::RecEntry>,
     recs_wanted: bool,
     recs_loaded: bool,
     _recs_task: Option<Task<()>>,
@@ -449,6 +451,7 @@ impl StartView {
             avatar: None,
             avatar_px: 0,
             recs: Vec::new(),
+            recent_apps: Vec::new(),
             recs_wanted: true,
             recs_loaded: false,
             _recs_task: None,
