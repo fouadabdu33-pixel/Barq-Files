@@ -12,7 +12,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_win::icon_flow::{
-    self, AnimConfig, AnimEffect, DesktopIcon, DesktopSnapshot, FlowRect, LayoutParams,
+    self, AnimConfig, AnimEffect, DanceStyle, DesktopIcon, DesktopSnapshot, FlowRect, LayoutParams,
     SHAPES, SavedProfile, ShapeCategory,
 };
 
@@ -419,6 +419,59 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         g.status = Some("تم إيقاف الحركة وإعادة الأيقونات إلى مواقعها المستهدفة ✓".into());
     });
 
+    let surprise_btn = action_btn("iflow-surprise", p, L::Sparkles, "شكل مفاجئ", 0, move |w, cx| {
+        let win = w.window_handle();
+        let pool: Vec<&'static str> = SHAPES
+            .iter()
+            .filter(|s| s.category != ShapeCategory::Alignment && s.id != "grid")
+            .map(|s| s.id)
+            .collect();
+        let idx = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() as usize))
+            % pool.len().max(1);
+        let picked = pool[idx];
+        let picked_ar = icon_flow::find_shape(picked).name_ar;
+        let (params, anim, locked) = {
+            let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            g.shape_id = picked;
+            g.category = icon_flow::find_shape(picked).category;
+            (g.params, g.anim, g.locked.clone())
+        };
+        cx.spawn(async move |cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let snap = icon_flow::snapshot_desktop()?;
+                    let _ = icon_flow::save_backup(&snap.icons);
+                    let targets = icon_flow::compute_layout(
+                        &snap.icons,
+                        picked,
+                        params,
+                        snap.work_area,
+                        snap.cell_w,
+                        snap.cell_h,
+                        &locked,
+                    );
+                    let n = targets.len();
+                    icon_flow::spawn_animation(targets, anim);
+                    Ok::<usize, anyhow::Error>(n)
+                })
+                .await;
+            {
+                let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                g.status = Some(match res {
+                    Ok(n) => format!("تم اختيار شكل ({picked_ar}) وتحريك {n} أيقونة إليه ✨"),
+                    Err(e) => format!("تعذر التشغيل: {e}"),
+                });
+            }
+            let _ = cx.update(|cx| {
+                let _ = win.update(cx, |_, win, _| win.refresh());
+            });
+        })
+        .detach();
+    });
+
     let restore_btn = action_btn("iflow-restore", p, L::Undo2, "استعادة الترتيب السابق", 0, move |w, cx| {
         let win = w.window_handle();
         cx.spawn(async move |cx| {
@@ -453,16 +506,19 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         .detach();
     });
 
-    // 3. Category Tabs & 41 Shape Tiles
+    // 3. Category Tabs & 55 Shape Tiles
+    let basic_n = SHAPES.iter().filter(|s| s.category == ShapeCategory::Basic).count();
+    let adv_n = SHAPES.iter().filter(|s| s.category == ShapeCategory::Advanced).count();
+    let align_n = SHAPES.iter().filter(|s| s.category == ShapeCategory::Alignment).count();
     let cat_tabs = h_flex()
         .gap_1p5()
-        .child(pill_btn("iflow-cat-b", p, "الأشكال الأساسية (21)", st.category == ShapeCategory::Basic, |_, _| {
+        .child(pill_btn("iflow-cat-b", p, format!("الأشكال الأساسية ({basic_n})"), st.category == ShapeCategory::Basic, |_, _| {
             STATE.lock().unwrap_or_else(|e| e.into_inner()).category = ShapeCategory::Basic;
         }))
-        .child(pill_btn("iflow-cat-a", p, "الأشكال المتقدمة (14)", st.category == ShapeCategory::Advanced, |_, _| {
+        .child(pill_btn("iflow-cat-a", p, format!("الأشكال المتقدمة ({adv_n})"), st.category == ShapeCategory::Advanced, |_, _| {
             STATE.lock().unwrap_or_else(|e| e.into_inner()).category = ShapeCategory::Advanced;
         }))
-        .child(pill_btn("iflow-cat-al", p, "المحاذاة السريعة (6)", st.category == ShapeCategory::Alignment, |_, _| {
+        .child(pill_btn("iflow-cat-al", p, format!("المحاذاة السريعة ({align_n})"), st.category == ShapeCategory::Alignment, |_, _| {
             STATE.lock().unwrap_or_else(|e| e.into_inner()).category = ShapeCategory::Alignment;
         }));
 
@@ -540,6 +596,7 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
     let mut rot_row = h_flex()
         .gap_1p5()
         .items_center()
+        .flex_wrap()
         .child(div().w(px(64.)).text_xs().text_color(p.text_secondary).child("الدوران"));
     for &deg in &[0.0_f64, 45.0, 90.0, 180.0, 270.0] {
         let active = (st.params.rotation_deg - deg).abs() < 1.0;
@@ -553,6 +610,96 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
             },
         ));
     }
+    rot_row = rot_row
+        .child(pill_btn("iflow-flip-x", p, "عكس أفقي ↔", st.params.flip_x, |_, _| {
+            let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            g.params.flip_x = !g.params.flip_x;
+        }))
+        .child(pill_btn("iflow-flip-y", p, "عكس رأسي ↕", st.params.flip_y, |_, _| {
+            let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            g.params.flip_y = !g.params.flip_y;
+        }));
+
+    // 4b. Dance Icon (Hover Dance — Desktop Icon Toy style)
+    let dancing = icon_flow::is_dancing();
+    let cur_dance_style = icon_flow::dance_style();
+    let cur_dance_amp = icon_flow::dance_intensity();
+    let dance_toggle = action_btn(
+        "iflow-dance-toggle",
+        p,
+        if dancing { L::Square } else { L::Sparkles },
+        if dancing { "إيقاف Dance Icon" } else { "تفعيل Dance Icon (رقص عند التأشير)" },
+        if dancing { 2 } else { 1 },
+        move |_, _| {
+            if icon_flow::is_dancing() {
+                icon_flow::stop_dance();
+                STATE.lock().unwrap_or_else(|e| e.into_inner()).status =
+                    Some("تم إيقاف ميزة Dance Icon وإعادة الأيقونات لثباتها ✓".into());
+            } else {
+                icon_flow::start_dance();
+                STATE.lock().unwrap_or_else(|e| e.into_inner()).status =
+                    Some("تم تفعيل Dance Icon! مرّر الماوس على أي أيقونة في سطح المكتب لتتحرك برقة ✨".into());
+            }
+        },
+    );
+    let mut dance_styles = h_flex().w_full().flex_wrap().gap_1p5();
+    for (didx, &ds) in DanceStyle::ALL.iter().enumerate() {
+        dance_styles = dance_styles.child(pill_btn(
+            ("iflow-ds", didx),
+            p,
+            ds.label_ar(),
+            cur_dance_style == ds,
+            move |_, _| icon_flow::set_dance_style(ds),
+        ));
+    }
+    let dance_amps = h_flex()
+        .gap_1p5()
+        .items_center()
+        .child(div().text_xs().text_color(p.text_secondary).child("شدة الرقص:"))
+        .child(pill_btn("iflow-da-6", p, "ناعم (6px)", cur_dance_amp <= 7, |_, _| icon_flow::set_dance_intensity(6)))
+        .child(pill_btn("iflow-da-10", p, "متوسط (10px)", (8..=13).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(10)))
+        .child(pill_btn("iflow-da-16", p, "مرح (16px)", cur_dance_amp >= 14, |_, _| icon_flow::set_dance_intensity(16)));
+
+    let dance_card = v_flex()
+        .w_full()
+        .p_3()
+        .gap_2()
+        .rounded(theme::RADIUS_SM)
+        .bg(if dancing { cyan.opacity(0.10) } else { p.content_bg.opacity(0.55) })
+        .border_1()
+        .border_color(if dancing { cyan.opacity(0.65) } else { p.border })
+        .child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(Icon::new(L::Sparkles).size(px(15.)).text_color(if dancing { green } else { cyan }))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child(if dancing {
+                                    "Dance Icon — رقص الأيقونات عند تمرير الماوس (مفعّل الآن)"
+                                } else {
+                                    "Dance Icon — رقص الأيقونات عند تمرير الماوس"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .child("عند تمرير الماوس على أي أيقونة في سطح المكتب تتحرك بتأثير خفيف وترجع لمكانها فوراً عند ابتعاد الماوس (تتوقف تلقائياً أثناء السحب أو النقر)."),
+                        ),
+                )
+                .child(dance_toggle),
+        )
+        .child(dance_styles)
+        .child(dance_amps);
 
     let mut size_row = h_flex()
         .gap_1p5()
@@ -872,9 +1019,12 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
                 .gap_2()
                 .child(apply_now)
                 .child(animate_now)
+                .child(surprise_btn)
                 .when(animating, |d| d.child(stop_btn))
                 .child(restore_btn),
         )
+        // Dance Icon (Hover Dance) Card
+        .child(dance_card)
         // Status banner
         .when_some(st.status.clone(), |d, msg| {
             d.child(

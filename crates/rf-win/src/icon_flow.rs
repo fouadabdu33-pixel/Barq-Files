@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use windows::Win32::System::Com::{
     CoUninitialize, IServiceProvider,
 };
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET, STRRET_CSTR, STRRET_OFFSET, STRRET_WSTR};
 use windows::Win32::UI::Shell::{
     FVM_ICON, FWF_AUTOARRANGE, FWF_NOICONS, FWF_SNAPTOGRID, IEnumIDList,
@@ -26,7 +27,8 @@ use windows::Win32::UI::Shell::{
     ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    GetClassNameW, GetCursorPos, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SystemParametersInfoW, WindowFromPoint,
 };
 use windows::core::Interface;
 
@@ -156,6 +158,8 @@ pub struct LayoutParams {
     pub margin: f64,
     pub extra_spacing: f64,
     pub relax_overlaps: bool,
+    pub flip_x: bool,
+    pub flip_y: bool,
 }
 
 impl Default for LayoutParams {
@@ -169,6 +173,39 @@ impl Default for LayoutParams {
             margin: 36.0,
             extra_spacing: 0.0,
             relax_overlaps: true,
+            flip_x: false,
+            flip_y: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum DanceStyle {
+    Wiggle = 0,
+    Hop = 1,
+    Orbit = 2,
+    Jiggle = 3,
+}
+
+impl DanceStyle {
+    pub const ALL: &'static [Self] = &[Self::Wiggle, Self::Hop, Self::Orbit, Self::Jiggle];
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Hop,
+            2 => Self::Orbit,
+            3 => Self::Jiggle,
+            _ => Self::Wiggle,
+        }
+    }
+
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::Wiggle => "رقص خفيف (Wiggle)",
+            Self::Hop => "قفز لطيف (Hop)",
+            Self::Orbit => "دوران مرح (Orbit)",
+            Self::Jiggle => "اهتزاز سريع (Jiggle)",
         }
     }
 }
@@ -272,8 +309,11 @@ const FIT: ShapeAspect = ShapeAspect::Fit;
 const FILL: ShapeAspect = ShapeAspect::Fill;
 
 pub const SHAPES: &[ShapeDef] = &[
-    // Basic (21)
-    ShapeDef { id: "heart", name_ar: "قلب", name_en: "Heart", category: B, aspect: FIT, glyph: "♥" },
+    // Basic (24 — including 4 Heart styles!)
+    ShapeDef { id: "heart", name_ar: "قلب كلاسيكي", name_en: "Classic Heart", category: B, aspect: FIT, glyph: "♥" },
+    ShapeDef { id: "heart-double", name_ar: "قلب مزدوج", name_en: "Double Heart", category: B, aspect: FIT, glyph: "♡" },
+    ShapeDef { id: "heart-twin", name_ar: "قلبين متجاورين", name_en: "Twin Hearts", category: B, aspect: FILL, glyph: "♥♥" },
+    ShapeDef { id: "heart-filled", name_ar: "قلب ممتلئ", name_en: "Filled Heart", category: B, aspect: FIT, glyph: "❤" },
     ShapeDef { id: "circle", name_ar: "دائرة", name_en: "Circle", category: B, aspect: FIT, glyph: "●" },
     ShapeDef { id: "ellipse", name_ar: "بيضاوي", name_en: "Ellipse", category: B, aspect: FIT, glyph: "⬭" },
     ShapeDef { id: "h-ellipse", name_ar: "بيضاوي أفقي", name_en: "Horizontal Ellipse", category: B, aspect: FIT, glyph: "⬭" },
@@ -294,7 +334,18 @@ pub const SHAPES: &[ShapeDef] = &[
     ShapeDef { id: "polygon", name_ar: "مضلّع", name_en: "Polygon", category: B, aspect: FIT, glyph: "⬢" },
     ShapeDef { id: "clock", name_ar: "ساعة", name_en: "Clock", category: B, aspect: FIT, glyph: "◔" },
     ShapeDef { id: "grid", name_ar: "شبكة منظمة", name_en: "Classic Grid", category: B, aspect: FILL, glyph: "⊞" },
-    // Advanced (14)
+    // Advanced (25)
+    ShapeDef { id: "lightning", name_ar: "برق (Barq)", name_en: "Barq Lightning", category: A, aspect: FIT, glyph: "⚡" },
+    ShapeDef { id: "crown", name_ar: "تاج ملكي", name_en: "Crown", category: A, aspect: FIT, glyph: "♛" },
+    ShapeDef { id: "moon-stars", name_ar: "هلال ونجمة", name_en: "Crescent & Star", category: A, aspect: FIT, glyph: "☪" },
+    ShapeDef { id: "rose", name_ar: "وردة رباعية", name_en: "Rose Curve", category: A, aspect: FIT, glyph: "❀" },
+    ShapeDef { id: "clover", name_ar: "برسيم رباعي", name_en: "Four-Leaf Clover", category: A, aspect: FIT, glyph: "☘" },
+    ShapeDef { id: "diamond-double", name_ar: "معيّن مزدوج", name_en: "Double Diamond", category: A, aspect: FIT, glyph: "◈" },
+    ShapeDef { id: "hourglass", name_ar: "ساعة رملية", name_en: "Hourglass", category: A, aspect: FIT, glyph: "⧗" },
+    ShapeDef { id: "arrow", name_ar: "سهم", name_en: "Arrow", category: A, aspect: FIT, glyph: "➤" },
+    ShapeDef { id: "frame", name_ar: "إطار مزدوج", name_en: "Double Frame", category: A, aspect: FILL, glyph: "▣" },
+    ShapeDef { id: "cross", name_ar: "تقاطع (+)", name_en: "Plus Cross", category: A, aspect: FIT, glyph: "✚" },
+    ShapeDef { id: "shield", name_ar: "درع", name_en: "Shield", category: A, aspect: FIT, glyph: "⛨" },
     ShapeDef { id: "infinity", name_ar: "لانهاية", name_en: "Infinity", category: A, aspect: FIT, glyph: "∞" },
     ShapeDef { id: "flower", name_ar: "زهرة", name_en: "Flower", category: A, aspect: FIT, glyph: "✿" },
     ShapeDef { id: "butterfly", name_ar: "فراشة", name_en: "Butterfly", category: A, aspect: FIT, glyph: "❖" },
@@ -333,8 +384,19 @@ fn is_path_sensitive(id: &str) -> bool {
     matches!(
         id,
         "heart"
+            | "heart-double"
+            | "heart-twin"
+            | "heart-filled"
+            | "lightning"
+            | "crown"
+            | "moon-stars"
+            | "hourglass"
+            | "arrow"
+            | "cross"
+            | "shield"
             | "triangle"
             | "diamond"
+            | "diamond-double"
             | "pentagon"
             | "hexagon"
             | "octagon"
@@ -515,6 +577,20 @@ pub fn generate_shape(shape_id: &str, count: usize) -> Vec<FlowPoint> {
         "spiral" => resample(&dense_spiral(1.0, 0.06, 2.35, 0.0), count, false),
         "double-spiral" => double_spiral(count),
         "heart" => resample(&dense_heart(), count, true),
+        "heart-double" => double_heart(count),
+        "heart-twin" => twin_hearts(count),
+        "heart-filled" => filled_heart(count),
+        "lightning" => resample(&lightning_polygon(), count, true),
+        "crown" => resample(&crown_polygon(), count, true),
+        "moon-stars" => moon_and_star(count),
+        "rose" => resample(&dense_rose(), count, true),
+        "clover" => resample(&dense_clover(), count, true),
+        "diamond-double" => double_diamond(count),
+        "hourglass" => resample(&hourglass_polygon(), count, true),
+        "arrow" => resample(&arrow_polygon(), count, true),
+        "frame" => double_frame(count),
+        "cross" => resample(&cross_polygon(), count, true),
+        "shield" => resample(&shield_polygon(), count, true),
         "star4" => resample(&star_poly(4, 0.34), count, true),
         "star5" => resample(&star_poly(5, 0.43), count, true),
         "star6" => resample(&star_poly(6, 0.52), count, true),
@@ -620,6 +696,206 @@ fn dense_heart() -> Vec<FlowPoint> {
             FlowPoint::new(x / 17.0, -y / 17.0)
         })
         .collect()
+}
+
+/// Double nested heart (inner heart + outer heart).
+fn double_heart(n: usize) -> Vec<FlowPoint> {
+    if n < 8 {
+        return resample(&dense_heart(), n, true);
+    }
+    let inner_n = ((n as f64 * 0.36).round() as usize).max(3).min(n - 3);
+    let outer_n = n - inner_n;
+    let base = dense_heart();
+    let outer = resample(&base, outer_n, true);
+    let inner_poly: Vec<FlowPoint> = base.iter().map(|p| FlowPoint::new(p.x * 0.54, p.y * 0.54 + 0.04)).collect();
+    let inner = resample(&inner_poly, inner_n, true);
+    let mut out = Vec::with_capacity(n);
+    out.extend(outer);
+    out.extend(inner);
+    out
+}
+
+/// Two hearts side-by-side (twin hearts).
+fn twin_hearts(n: usize) -> Vec<FlowPoint> {
+    let left_n = n.div_ceil(2);
+    let right_n = n - left_n;
+    let base = dense_heart();
+    let left_poly: Vec<FlowPoint> = base.iter().map(|p| FlowPoint::new(p.x * 0.46 - 0.52, p.y * 0.65)).collect();
+    let right_poly: Vec<FlowPoint> = base.iter().map(|p| FlowPoint::new(p.x * 0.46 + 0.52, p.y * 0.65)).collect();
+    let mut out = Vec::with_capacity(n);
+    out.extend(resample(&left_poly, left_n, true));
+    if right_n > 0 {
+        out.extend(resample(&right_poly, right_n, true));
+    }
+    out
+}
+
+/// Filled heart: outer heart + mid heart + center core.
+fn filled_heart(n: usize) -> Vec<FlowPoint> {
+    if n < 12 {
+        return double_heart(n);
+    }
+    let outer_n = ((n as f64 * 0.54).round() as usize).max(5);
+    let mid_n = ((n as f64 * 0.32).round() as usize).max(3).min(n - outer_n);
+    let core_n = n.saturating_sub(outer_n + mid_n);
+    let base = dense_heart();
+    let mut out = Vec::with_capacity(n);
+    out.extend(resample(&base, outer_n, true));
+    let mid_poly: Vec<FlowPoint> = base.iter().map(|p| FlowPoint::new(p.x * 0.64, p.y * 0.64 + 0.03)).collect();
+    out.extend(resample(&mid_poly, mid_n, true));
+    if core_n == 1 {
+        out.push(FlowPoint::new(0.0, 0.05));
+    } else if core_n > 1 {
+        let core_poly: Vec<FlowPoint> = base.iter().map(|p| FlowPoint::new(p.x * 0.28, p.y * 0.28 + 0.06)).collect();
+        out.extend(resample(&core_poly, core_n, true));
+    }
+    out
+}
+
+/// Signature Barq Files lightning bolt!
+fn lightning_polygon() -> Vec<FlowPoint> {
+    vec![
+        FlowPoint::new(0.18, -1.0),
+        FlowPoint::new(-0.56, 0.08),
+        FlowPoint::new(-0.04, 0.08),
+        FlowPoint::new(-0.24, 1.0),
+        FlowPoint::new(0.56, -0.10),
+        FlowPoint::new(0.04, -0.10),
+    ]
+}
+
+fn crown_polygon() -> Vec<FlowPoint> {
+    vec![
+        FlowPoint::new(-0.92, 0.72),
+        FlowPoint::new(-0.96, -0.42),
+        FlowPoint::new(-0.46, 0.14),
+        FlowPoint::new(0.0, -0.78),
+        FlowPoint::new(0.46, 0.14),
+        FlowPoint::new(0.96, -0.42),
+        FlowPoint::new(0.92, 0.72),
+    ]
+}
+
+fn moon_and_star(n: usize) -> Vec<FlowPoint> {
+    let star_n = if n >= 10 { ((n as f64 * 0.28).round() as usize).max(5).min(10) } else { 0 };
+    let moon_n = n - star_n;
+    let moon_poly: Vec<FlowPoint> = dense_crescent().into_iter().map(|p| FlowPoint::new(p.x * 0.76 - 0.18, p.y * 0.85)).collect();
+    let mut out = Vec::with_capacity(n);
+    out.extend(resample(&moon_poly, moon_n, true));
+    if star_n > 0 {
+        let star_p: Vec<FlowPoint> = star_poly(5, 0.44).into_iter().map(|p| FlowPoint::new(p.x * 0.34 + 0.48, p.y * 0.34 - 0.06)).collect();
+        out.extend(resample(&star_p, star_n, true));
+    }
+    out
+}
+
+fn dense_rose() -> Vec<FlowPoint> {
+    (0..360)
+        .map(|i| {
+            let t = 2.0 * PI * i as f64 / 360.0;
+            let r = (2.0 * t).cos().abs().powf(0.75) * 0.85 + 0.15;
+            FlowPoint::new(t.cos() * r, t.sin() * r)
+        })
+        .collect()
+}
+
+fn dense_clover() -> Vec<FlowPoint> {
+    (0..360)
+        .map(|i| {
+            let t = 2.0 * PI * i as f64 / 360.0;
+            let r = 0.55 + 0.45 * (4.0 * t).sin();
+            FlowPoint::new(t.cos() * r, t.sin() * r)
+        })
+        .collect()
+}
+
+fn double_diamond(n: usize) -> Vec<FlowPoint> {
+    if n < 8 {
+        return resample(&regular_polygon(4, -90.0, 1.0), n, true);
+    }
+    let inner_n = ((n as f64 * 0.36).round() as usize).max(4).min(n - 4);
+    let outer_n = n - inner_n;
+    let mut out = Vec::with_capacity(n);
+    out.extend(resample(&regular_polygon(4, -90.0, 1.0), outer_n, true));
+    out.extend(resample(&regular_polygon(4, -90.0, 0.52), inner_n, true));
+    out
+}
+
+fn hourglass_polygon() -> Vec<FlowPoint> {
+    vec![
+        FlowPoint::new(-0.82, -1.0),
+        FlowPoint::new(0.82, -1.0),
+        FlowPoint::new(0.14, 0.0),
+        FlowPoint::new(0.82, 1.0),
+        FlowPoint::new(-0.82, 1.0),
+        FlowPoint::new(-0.14, 0.0),
+    ]
+}
+
+fn arrow_polygon() -> Vec<FlowPoint> {
+    vec![
+        FlowPoint::new(-1.0, -0.34),
+        FlowPoint::new(0.12, -0.34),
+        FlowPoint::new(0.12, -0.82),
+        FlowPoint::new(1.0, 0.0),
+        FlowPoint::new(0.12, 0.82),
+        FlowPoint::new(0.12, 0.34),
+        FlowPoint::new(-1.0, 0.34),
+    ]
+}
+
+fn double_frame(n: usize) -> Vec<FlowPoint> {
+    let outer_box = [
+        FlowPoint::new(-1.0, -1.0),
+        FlowPoint::new(1.0, -1.0),
+        FlowPoint::new(1.0, 1.0),
+        FlowPoint::new(-1.0, 1.0),
+    ];
+    if n < 12 {
+        return resample(&outer_box, n, true);
+    }
+    let inner_n = ((n as f64 * 0.35).round() as usize).max(4).min(n - 4);
+    let outer_n = n - inner_n;
+    let inner_box = [
+        FlowPoint::new(-0.56, -0.56),
+        FlowPoint::new(0.56, -0.56),
+        FlowPoint::new(0.56, 0.56),
+        FlowPoint::new(-0.56, 0.56),
+    ];
+    let mut out = Vec::with_capacity(n);
+    out.extend(resample(&outer_box, outer_n, true));
+    out.extend(resample(&inner_box, inner_n, true));
+    out
+}
+
+fn cross_polygon() -> Vec<FlowPoint> {
+    vec![
+        FlowPoint::new(-0.30, -1.0),
+        FlowPoint::new(0.30, -1.0),
+        FlowPoint::new(0.30, -0.30),
+        FlowPoint::new(1.0, -0.30),
+        FlowPoint::new(1.0, 0.30),
+        FlowPoint::new(0.30, 0.30),
+        FlowPoint::new(0.30, 1.0),
+        FlowPoint::new(-0.30, 1.0),
+        FlowPoint::new(-0.30, 0.30),
+        FlowPoint::new(-1.0, 0.30),
+        FlowPoint::new(-1.0, -0.30),
+        FlowPoint::new(-0.30, -0.30),
+    ]
+}
+
+fn shield_polygon() -> Vec<FlowPoint> {
+    vec![
+        FlowPoint::new(0.0, -1.0),
+        FlowPoint::new(0.86, -0.72),
+        FlowPoint::new(0.82, 0.12),
+        FlowPoint::new(0.46, 0.68),
+        FlowPoint::new(0.0, 1.0),
+        FlowPoint::new(-0.46, 0.68),
+        FlowPoint::new(-0.82, 0.12),
+        FlowPoint::new(-0.86, -0.72),
+    ]
 }
 
 fn dense_infinity() -> Vec<FlowPoint> {
@@ -1023,9 +1299,11 @@ fn map_template(
         }
     };
 
+    let fx = if params.flip_x { -1.0 } else { 1.0 };
+    let fy = if params.flip_y { -1.0 } else { 1.0 };
     let offsets: Vec<FlowPoint> = template
         .iter()
-        .map(|t| FlowPoint::new((t.x - bbox_cx) * sx, (t.y - bbox_cy) * sy).rotate(params.rotation_deg))
+        .map(|t| FlowPoint::new((t.x - bbox_cx) * sx * fx, (t.y - bbox_cy) * sy * fy).rotate(params.rotation_deg))
         .collect();
     let max_abs_x = offsets.iter().map(|o| o.x.abs()).fold(0.0_f64, f64::max);
     let max_abs_y = offsets.iter().map(|o| o.y.abs()).fold(0.0_f64, f64::max);
@@ -1419,7 +1697,11 @@ pub fn snapshot_desktop() -> anyhow::Result<DesktopSnapshot> {
 pub fn apply_placements(placements: &[IconPlacement]) -> anyhow::Result<()> {
     let _com = init_com();
     let mut session = DesktopSession::open()?;
-    session.apply(placements)
+    let res = session.apply(placements);
+    if res.is_ok() {
+        notify_layout_changed();
+    }
+    res
 }
 
 pub fn set_icon_size(size: i32) -> anyhow::Result<()> {
@@ -1682,8 +1964,218 @@ pub fn spawn_animation(targets: Vec<IconPlacement>, cfg: AnimConfig) {
 
         // Always land icons accurately on their final targets.
         let _ = session.apply(&valid);
+        notify_layout_changed();
         if ANIM_GEN.load(Ordering::SeqCst) == my_gen {
             ANIM_RUNNING.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+// -------------------------------------------------------------------------------------------------
+// Dance Icon Engine (Desktop Icon Toy style Hover Dance)
+// -------------------------------------------------------------------------------------------------
+
+static DANCE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static DANCE_GEN: AtomicU64 = AtomicU64::new(0);
+static DANCE_STYLE: AtomicU8 = AtomicU8::new(0);
+static DANCE_INTENSITY: AtomicU8 = AtomicU8::new(10); // pixels (6..=22)
+static DANCE_RELOAD: AtomicBool = AtomicBool::new(false);
+
+pub fn is_dancing() -> bool {
+    DANCE_ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn dance_style() -> DanceStyle {
+    DanceStyle::from_u8(DANCE_STYLE.load(Ordering::Relaxed))
+}
+
+pub fn set_dance_style(style: DanceStyle) {
+    DANCE_STYLE.store(style as u8, Ordering::Relaxed);
+}
+
+pub fn dance_intensity() -> u8 {
+    DANCE_INTENSITY.load(Ordering::Relaxed)
+}
+
+pub fn set_dance_intensity(px: u8) {
+    DANCE_INTENSITY.store(px.clamp(4, 24), Ordering::Relaxed);
+}
+
+/// Signals the running Dance Icon thread to re-read icon home positions (e.g. after applying a shape).
+pub fn notify_layout_changed() {
+    DANCE_RELOAD.store(true, Ordering::SeqCst);
+}
+
+pub fn dance_offset(style: DanceStyle, step: u64, amp: i32) -> (i32, i32) {
+    let a = amp.clamp(4, 24) as f64;
+    let t = (step as f64) * 0.42;
+    match style {
+        DanceStyle::Wiggle => {
+            // Classic Desktop Icon Toy playful sway + gentle hop
+            let dx = (t * 2.2).sin() * a;
+            let dy = -((t * 4.4).sin().abs() * a * 0.55);
+            (dx.round() as i32, dy.round() as i32)
+        }
+        DanceStyle::Hop => {
+            let dy = -((t * 3.0).sin().abs() * a * 1.15);
+            (0, dy.round() as i32)
+        }
+        DanceStyle::Orbit => {
+            let r = a * 0.85;
+            ((t * 1.9).cos().mul_add(r, 0.0).round() as i32, (t * 1.9).sin().mul_add(r, 0.0).round() as i32)
+        }
+        DanceStyle::Jiggle => {
+            const PATTERN: [(f64, f64); 6] = [
+                (-1.0, -0.3),
+                (1.0, 0.2),
+                (-0.8, 0.5),
+                (0.9, -0.4),
+                (-0.5, -0.2),
+                (0.5, 0.3),
+            ];
+            let (px, py) = PATTERN[(step as usize) % PATTERN.len()];
+            ((px * a).round() as i32, (py * a).round() as i32)
+        }
+    }
+}
+
+fn is_cursor_over_desktop(pt: POINT) -> bool {
+    unsafe {
+        let hwnd = WindowFromPoint(pt);
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut buf) as usize;
+        if len == 0 {
+            return false;
+        }
+        let cls = String::from_utf16_lossy(&buf[..len]);
+        matches!(cls.as_str(), "SysListView32" | "SHELLDLL_DefView" | "Progman" | "WorkerW")
+    }
+}
+
+fn mouse_buttons_pressed() -> bool {
+    unsafe {
+        (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0
+    }
+}
+
+pub fn stop_dance() {
+    DANCE_GEN.fetch_add(1, Ordering::SeqCst);
+    DANCE_ACTIVE.store(false, Ordering::SeqCst);
+}
+
+/// Starts the lightweight background Hover Dance loop (Desktop Icon Toy style).
+/// Safe: pauses during clicks/drags, pauses during shape animations, and always restores the icon to its exact home.
+pub fn start_dance() {
+    let my_gen = DANCE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    DANCE_ACTIVE.store(true, Ordering::SeqCst);
+    DANCE_RELOAD.store(false, Ordering::SeqCst);
+
+    std::thread::spawn(move || {
+        let _com = init_com();
+        let Ok(mut session) = DesktopSession::open() else {
+            if DANCE_GEN.load(Ordering::SeqCst) == my_gen {
+                DANCE_ACTIVE.store(false, Ordering::SeqCst);
+            }
+            return;
+        };
+
+        let mut homes: Vec<IconPlacement> = session
+            .icons
+            .iter()
+            .map(|i| IconPlacement { key: i.key.clone(), name: i.name.clone(), x: i.x, y: i.y })
+            .collect();
+        let mut active_idx: Option<usize> = None;
+        let mut step: u64 = 0;
+
+        let restore_active = |session: &mut DesktopSession, homes: &[IconPlacement], active_idx: &mut Option<usize>| {
+            if let Some(idx) = active_idx.take() {
+                if let Some(home) = homes.get(idx) {
+                    let _ = session.apply(std::slice::from_ref(home));
+                }
+            }
+        };
+
+        while DANCE_ACTIVE.load(Ordering::SeqCst) && DANCE_GEN.load(Ordering::SeqCst) == my_gen {
+            // Pause cleanly while a full shape animation is running.
+            if is_animating() {
+                active_idx = None;
+                std::thread::sleep(Duration::from_millis(120));
+                continue;
+            }
+
+            if DANCE_RELOAD.swap(false, Ordering::SeqCst) {
+                active_idx = None;
+                if let Ok(fresh) = DesktopSession::open() {
+                    session = fresh;
+                    homes = session
+                        .icons
+                        .iter()
+                        .map(|i| IconPlacement { key: i.key.clone(), name: i.name.clone(), x: i.x, y: i.y })
+                        .collect();
+                }
+            }
+
+            // Never interfere with dragging, clicking, or context menu.
+            if mouse_buttons_pressed() {
+                restore_active(&mut session, &homes, &mut active_idx);
+                std::thread::sleep(Duration::from_millis(90));
+                continue;
+            }
+
+            let mut pt = POINT::default();
+            let got = unsafe { GetCursorPos(&mut pt).is_ok() };
+            if !got || !is_cursor_over_desktop(pt) {
+                restore_active(&mut session, &homes, &mut active_idx);
+                std::thread::sleep(Duration::from_millis(110));
+                continue;
+            }
+
+            // Find closest icon center (icon top-left + ~36px half-cell offset).
+            let mut best: Option<(usize, f64)> = None;
+            for (idx, h) in homes.iter().enumerate() {
+                let cx = (h.x + 36) as f64;
+                let cy = (h.y + 36) as f64;
+                let dist = ((pt.x as f64 - cx).powi(2) + (pt.y as f64 - cy).powi(2)).sqrt();
+                if dist <= 48.0 && best.map_or(true, |(_, bd)| dist < bd) {
+                    best = Some((idx, dist));
+                }
+            }
+
+            match best.map(|(i, _)| i) {
+                Some(idx) => {
+                    if active_idx != Some(idx) {
+                        restore_active(&mut session, &homes, &mut active_idx);
+                        active_idx = Some(idx);
+                        step = 0;
+                    }
+                    let home = &homes[idx];
+                    let style = dance_style();
+                    let amp = dance_intensity() as i32;
+                    let (dx, dy) = dance_offset(style, step, amp);
+                    step = step.wrapping_add(1);
+                    let moved = IconPlacement {
+                        key: home.key.clone(),
+                        name: home.name.clone(),
+                        x: home.x + dx,
+                        y: home.y + dy,
+                    };
+                    let _ = session.apply(std::slice::from_ref(&moved));
+                    std::thread::sleep(Duration::from_millis(48));
+                }
+                None => {
+                    restore_active(&mut session, &homes, &mut active_idx);
+                    std::thread::sleep(Duration::from_millis(75));
+                }
+            }
+        }
+
+        restore_active(&mut session, &homes, &mut active_idx);
+        if DANCE_GEN.load(Ordering::SeqCst) == my_gen {
+            DANCE_ACTIVE.store(false, Ordering::SeqCst);
         }
     });
 }
