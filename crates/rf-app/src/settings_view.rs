@@ -6652,33 +6652,29 @@ fn download_update_now(cx: &mut App) {
     .detach();
 }
 
-const REPO_URL: &str = "https://github.com/gelenmedya/rustyfiles";
-const SITE_URL: &str = "https://rustyfiles.com";
+const REPO_URL: &str = "https://github.com/fouadabdu33-pixel/rustyfiles";
+const SITE_URL: &str = "https://github.com/fouadabdu33-pixel/rustyfiles";
 const DISCORD_URL: &str = "https://discord.gg/rustyfiles";
-const ISSUES_URL: &str = "https://github.com/gelenmedya/rustyfiles/issues/new";
-const RELEASES_URL: &str = "https://github.com/gelenmedya/rustyfiles/releases";
+const ISSUES_URL: &str = "https://github.com/fouadabdu33-pixel/rustyfiles/issues/new";
+const RELEASES_URL: &str = "https://github.com/fouadabdu33-pixel/rustyfiles/releases";
 
-/// The About page's top: the logo beside the name (the brand wordmark, as on rustyfiles.com and the speed test card), drawn once per
-/// theme at twice its size so it stays sharp up to 200 % scaling.
+/// The About page's top: Barq Files logo and name.
 fn about_wordmark(p: &Palette) -> AnyElement {
-    use std::sync::{Arc, Mutex};
-    static DRAWN: Mutex<[Option<Arc<gpui_kit::RenderImage>>; 2]> = Mutex::new([None, None]);
-    const HEIGHT: f32 = 44.0;
-    let ink = if p.dark { crate::brand::WORDMARK_INK } else { "#1b1a1f" };
-    let image = {
-        let mut drawn = DRAWN.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = &mut drawn[p.dark as usize];
-        if slot.is_none() {
-            *slot = crate::brand::wordmark_image((HEIGHT * 2.0) as u32, ink);
-        }
-        slot.clone()
-    };
-    let Some(image) = image else { return div().into_any_element() };
-    div()
+    let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
+    h_flex()
         .px_1()
         .pt_2()
         .pb_3()
-        .child(gpui_kit::img(image).h(px(HEIGHT)).w(px(HEIGHT * crate::brand::wordmark_aspect())))
+        .gap_3()
+        .items_center()
+        .child(Icon::new(L::Zap).size(px(28.)).text_color(cyan))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .items_baseline()
+                .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(p.text).child("Barq"))
+                .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(cyan).child("Files")),
+        )
         .into_any_element()
 }
 
@@ -6717,9 +6713,9 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         card(
             p,
             L::FolderOpen,
-            "rustyfiles",
+            "Barq Files",
             Some(&version),
-            button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("rustyfiles {ver}")))),
+            button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("Barq Files {ver}")))),
         ),
         update_card(p, &s),
         section(p, "GitHub"),

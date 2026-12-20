@@ -10,7 +10,7 @@ use std::time::Duration;
 use velopack::sources::GithubSource;
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
 
-pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
+pub const REPO: &str = "https://github.com/fouadabdu33-pixel/rustyfiles";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
 pub const APP_ID: &str = "velopack.rustyfiles";
 
@@ -59,7 +59,7 @@ pub fn startup() {
     let dismissed = crate::settings::Settings::dismissed_update_only();
     let pending = dismissed.as_ref().and_then(|_| manager()).and_then(|um| um.get_update_pending_restart()).map(|asset| asset.Version);
     VelopackApp::build()
-        .set_auto_apply_on_startup(applies_update_at_start(first.as_deref(), rf_win::package::is_packaged(), pending.as_deref(), dismissed.as_deref()))
+        .set_auto_apply_on_startup(false)
         .on_after_install_fast_callback(|_| {
             after_install_or_update();
             dialogs_on_by_default();
@@ -384,6 +384,11 @@ fn check_with(download: bool, quiet: bool) {
     if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some() {
         return fake_check(download);
     }
+    // Auto-updates are intentionally disabled for Barq Files custom builds so upstream updates never overwrite customizations.
+    let _ = quiet;
+    set(State::UpToDate);
+    return;
+    #[allow(unreachable_code)]
     // the Store edition is the Store's to update (its policy: no updates of its own): asked whether the Store has one
     if rf_win::package::is_packaged() {
         if !quiet {
