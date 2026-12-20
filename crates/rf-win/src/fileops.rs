@@ -470,6 +470,22 @@ impl ByteProgress {
 
 /// Progress reporting for one operation. `on_progress(total, done, current_item)`;
 /// `total`/`done` are the shell's abstract work units (use done/total as a fraction).
+/// Outcome of a single file in a fastcopy/transfer operation, for the TeraCopy-style file list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileLogKind {
+    Copied,
+    Skipped,
+    Failed(String),
+}
+
+/// One entry recorded per processed file in a transfer operation.
+#[derive(Clone, Debug)]
+pub struct FileLogItem {
+    pub name: String,
+    pub size: u64,
+    pub kind: FileLogKind,
+}
+
 pub struct Tracker {
     /// Bytes, when the engine counts them (see [`ByteProgress`]). Shared so the interface can
     /// keep a handle while the worker owns the tracker.
@@ -501,6 +517,8 @@ pub struct Tracker {
     /// Gives the operation's card a new title (from any thread), when the work turns out to be other than it said: a recycle
     /// that Windows does as a permanent delete (issue 1442).
     pub retitle: Option<Box<dyn Fn(String) + Send + Sync>>,
+    /// Per-file outcomes (copied / skipped / failed) for the TeraCopy-style transfer list.
+    pub file_log: Arc<std::sync::Mutex<Vec<FileLogItem>>>,
 }
 
 /// A delete or a move whose items another program held were skipped in the app's "in use" window: everything else was done.
@@ -549,6 +567,14 @@ impl Tracker {
         }
     }
 
+    pub fn record_file(&self, name: String, size: u64, kind: FileLogKind) {
+        if let Ok(mut g) = self.file_log.lock() {
+            if g.len() < 5_000 || !matches!(kind, FileLogKind::Copied) {
+                g.push(FileLogItem { name, size, kind });
+            }
+        }
+    }
+
     pub fn new(on_progress: Box<dyn Fn(u32, u32, Option<String>) + Send + Sync>, cancel: Arc<AtomicBool>) -> Self {
         Self {
             bytes: Default::default(),
@@ -563,6 +589,7 @@ impl Tracker {
             in_use: None,
             no_room: None,
             retitle: None,
+            file_log: Default::default(),
         }
     }
 }

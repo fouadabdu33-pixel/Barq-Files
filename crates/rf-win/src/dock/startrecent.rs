@@ -226,6 +226,90 @@ pub fn recent_candidates() -> Vec<Candidate> {
     )
 }
 
+/// Start Menu Programs directories where newly installed apps place their `.lnk` shortcuts.
+fn start_menu_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(a) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(a).join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+    }
+    if let Some(p) = std::env::var_os("ProgramData") {
+        dirs.push(PathBuf::from(p).join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+    }
+    dirs
+}
+
+fn is_ignored_app_shortcut(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    [
+        "uninstall",
+        "remove",
+        "readme",
+        "help",
+        "website",
+        "documentation",
+        "license",
+        "changelog",
+        "release notes",
+        "manual",
+        "إزالة",
+        "إلغاء التثبيت",
+        "مساعدة",
+        "تعليمات",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+}
+
+fn collect_menu_links(dir: &Path, depth: u8, out: &mut Vec<(i64, String, PathBuf)>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.filter_map(Result::ok) {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            collect_menu_links(&path, depth - 1, out);
+        } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+            let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().trim().to_string()) else { continue };
+            if stem.is_empty() || is_ignored_app_shortcut(&stem) {
+                continue;
+            }
+            let time = meta.created().or_else(|_| meta.modified()).ok();
+            let Some(at_ms) = time.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64) else {
+                continue;
+            };
+            out.push((at_ms, stem, path));
+        }
+    }
+}
+
+/// Recently installed apps found from Start Menu `.lnk` creation/modification times, matched against `apps`
+/// so they use native AppsFolder icons and activation (`Source::App` -> `When::Added`).
+pub fn recent_app_candidates(apps: &[crate::apps::App], limit: usize) -> Vec<Candidate> {
+    let mut raw: Vec<(i64, String, PathBuf)> = Vec::new();
+    for dir in start_menu_dirs() {
+        collect_menu_links(&dir, 3, &mut raw);
+    }
+    raw.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+    let mut out: Vec<Candidate> = Vec::new();
+    for (at_ms, stem, path) in raw {
+        if out.len() >= limit {
+            break;
+        }
+        let (name, source) = if let Some(app) = apps.iter().find(|a| a.name.eq_ignore_ascii_case(&stem)) {
+            (app.name.clone(), Source::App(app.id.clone()))
+        } else {
+            (stem, Source::File(path))
+        };
+        if out.iter().any(|c| same(&c.source, &source) || c.name.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        out.push(Candidate { name, source, at_ms });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

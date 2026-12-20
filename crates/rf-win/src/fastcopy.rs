@@ -40,7 +40,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::core::PCWSTR;
 
-use crate::fileops::{NoRoom, Tracker, Transfer};
+use crate::fileops::{FileLogKind, NoRoom, Tracker, Transfer};
 use crate::wide::long_path;
 
 /// Files above this size are copied unbuffered (no point filling the cache with them).
@@ -140,6 +140,8 @@ struct Plan {
     taken: HashSet<String>,
     /// Bytes of the files that are replaced.
     replaced: u64,
+    /// Clashing files the user chose to skip, for the TeraCopy-style file list.
+    skipped: Vec<(PathBuf, u64)>,
 }
 
 /// Whether two paths are the same file or folder (volume serial and file index).
@@ -395,7 +397,9 @@ impl Plan {
                 r = Resolve::KeepBoth;
             }
             match r {
-                Resolve::Skip => {}
+                Resolve::Skip => {
+                    self.skipped.push((c.src, c.src_size));
+                }
                 Resolve::Replace => {
                     job.replace = true;
                     self.replaced += c.dst_size;
@@ -816,6 +820,10 @@ fn short_of_room(need: u64, sources: &[PathBuf], dir: &Path) -> Option<u64> {
 /// `already`: (source, copy) pairs done before (a resumed job), checked and finished like the
 /// rest.
 fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr, Vec<usize>)>, already: Vec<(PathBuf, PathBuf)>) -> Outcome {
+    for (src, size) in std::mem::take(&mut p.skipped) {
+        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| src.display().to_string());
+        tracker.record_file(name, size, FileLogKind::Skipped);
+    }
     for d in &p.dirs {
         if let Err(e) = std::fs::create_dir(d) {
             if e.kind() != std::io::ErrorKind::AlreadyExists {
@@ -851,6 +859,8 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
                     match run_job(j, &run) {
                         Ok(()) => {
                             done.lock().unwrap().push(i);
+                            let name = j.src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| j.src.display().to_string());
+                            tracker.record_file(name, j.size, FileLogKind::Copied);
                             if let Some((jr, ix)) = &journal {
                                 jr.done(ix[i]);
                             }
@@ -858,6 +868,8 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
                         Err(e) => {
                             if !run.cancelled() {
                                 log::info!("fastcopy: {} → shell ({e})", j.src.display());
+                                let name = j.src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| j.src.display().to_string());
+                                tracker.record_file(name, j.size, FileLogKind::Failed(e.to_string()));
                                 failed.lock().unwrap().push(i);
                             }
                         }

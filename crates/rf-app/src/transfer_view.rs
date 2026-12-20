@@ -501,7 +501,7 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, cx: &App) -> Opt
 // The floating card
 // ---------------------------------------------------------------------------------------------
 
-const CARD_W: f32 = 340.0;
+const CARD_W: f32 = 400.0;
 
 /// The cards at the bottom right corner of the content, `bottom` pixels above its lower edge
 /// (above the status bar). `None` when no card is due.
@@ -590,6 +590,7 @@ fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView) -> Stateful<Div> {
             shell
                 .child(title(L::CircleAlert, p.danger, v.title.clone()))
                 .child(div().text_xs().text_color(p.text_secondary).child(failure_text(v)))
+                .children(teracopy_file_list(ops, p, v))
                 .child(h_flex().gap_2().items_center().child(details).child(div().flex_1()).child(dismiss))
         }
         Stage::Result(Outcome::Done) => {
@@ -613,11 +614,13 @@ fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView) -> Stateful<Div> {
             shell
                 .child(title(L::CircleCheck, green, v.title.clone()))
                 .child(div().text_xs().text_color(p.text_secondary).child(t!("Tamamlandı")))
+                .children(teracopy_file_list(ops, p, v))
                 .child(h_flex().gap_2().items_center().children(open).children(undo).children(own).child(div().flex_1()).child(dismiss))
         }
         Stage::Result(Outcome::Cancelled) => shell
             .child(h_flex().gap_2().items_center().child(div().flex_1().min_w_0().child(title(L::CircleSlash, p.text_secondary, v.title.clone()))).child(dismiss))
-            .child(div().text_xs().text_color(p.text_secondary).child(t!("İptal edildi"))),
+            .child(div().text_xs().text_color(p.text_secondary).child(t!("İptal edildi")))
+            .children(teracopy_file_list(ops, p, v)),
         Stage::Asking => shell
             .child(h_flex().gap_2().items_center().child(div().flex_1().min_w_0().child(title(L::CircleAlert, p.accent, v.title.clone()))).child(cancel))
             .child(div().text_xs().text_color(p.text_secondary).child(question_text(v)))
@@ -692,6 +695,120 @@ fn running_card(ops: &Entity<Ops>, p: &Palette, v: &OpView, shell: Stateful<Div>
                 .child(div().flex_shrink_0().child(if v.paused { t!("Duraklatıldı").to_string() } else { pace })),
         )
         .child(h_flex().gap_2().items_end().child(div().flex_1().children(bars)).child(pause).child(cancel))
+        .children(teracopy_file_list(ops, p, v))
+}
+
+/// TeraCopy-style per-file list on the transfer card: summary filter pills (All / Copied / Skipped / Failed)
+/// and a scrollable table of processed files with status icon, name, size, and error reason.
+fn teracopy_file_list(ops: &Entity<Ops>, p: &Palette, v: &OpView) -> Option<AnyElement> {
+    use rf_win::fileops::FileLogKind;
+    if v.file_log.is_empty() {
+        return None;
+    }
+    let total = v.file_log.len();
+    let copied = v.file_log.iter().filter(|f| matches!(f.kind, FileLogKind::Copied)).count();
+    let skipped = v.file_log.iter().filter(|f| matches!(f.kind, FileLogKind::Skipped)).count();
+    let failed = v.file_log.iter().filter(|f| matches!(f.kind, FileLogKind::Failed(_))).count();
+
+    let green: Hsla = gpui_kit::rgb(0x30D158).into();
+    let amber: Hsla = gpui_kit::rgb(0xF59E0B).into();
+    let vid = v.id;
+    let id = v.id as usize;
+
+    let pill = |filter: u8, label: String, color: Hsla| {
+        let active = v.file_filter == filter && v.show_files;
+        let ops = ops.clone();
+        div()
+            .id(("tc-flt", id.wrapping_mul(8) + filter as usize))
+            .px_1p5()
+            .py(px(2.))
+            .rounded(theme::RADIUS_SM)
+            .text_xs()
+            .cursor_pointer()
+            .when(active, |d| d.bg(color.opacity(0.20)).text_color(color).font_weight(FontWeight::SEMIBOLD))
+            .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
+            .child(label)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                ops.update(cx, |o, cx| o.set_file_filter(vid, filter, cx));
+            })
+    };
+
+    let toggle = {
+        let ops = ops.clone();
+        icon_button(
+            ("tc-toggle", id),
+            p,
+            if v.show_files { L::ChevronUp } else { L::ChevronDown },
+            if v.show_files { t!("Küçült") } else { t!("Genişlet") },
+            move |_, cx| ops.update(cx, |o, cx| o.toggle_show_files(vid, cx)),
+        )
+    };
+
+    let header = h_flex()
+        .gap_1()
+        .items_center()
+        .pt_1()
+        .border_t_1()
+        .border_color(p.border)
+        .child(pill(0, format!("{} ({total})", t!("Tümü")), p.text))
+        .child(pill(1, format!("{} ({copied})", t!("Tamamlandı")), green))
+        .when(skipped > 0, |d| d.child(pill(2, format!("{} ({skipped})", t!("Atla")), amber)))
+        .when(failed > 0, |d| d.child(pill(3, format!("{} ({failed})", t!("Hata")), p.danger)))
+        .child(div().flex_1())
+        .child(toggle);
+
+    let mut box_el = v_flex().w_full().gap_1().child(header);
+    if v.show_files {
+        let rows = v
+            .file_log
+            .iter()
+            .rev()
+            .filter(|f| match v.file_filter {
+                1 => matches!(f.kind, FileLogKind::Copied),
+                2 => matches!(f.kind, FileLogKind::Skipped),
+                3 => matches!(f.kind, FileLogKind::Failed(_)),
+                _ => true,
+            })
+            .take(60);
+        let mut list = v_flex()
+            .id(("tc-list", id))
+            .w_full()
+            .max_h(px(150.))
+            .overflow_y_scroll()
+            .gap(px(2.))
+            .p_1p5()
+            .rounded(theme::RADIUS_SM)
+            .bg(p.content_bg.opacity(0.65))
+            .border_1()
+            .border_color(p.border);
+        for item in rows {
+            let (icon, color, err_msg) = match &item.kind {
+                FileLogKind::Copied => (L::CircleCheck, green, None),
+                FileLogKind::Skipped => (L::CircleSlash, amber, None),
+                FileLogKind::Failed(why) => (L::CircleAlert, p.danger, Some(why.as_str())),
+            };
+            let name = crate::rtl::display_text(&xfer::middle_truncate(&item.name, 34));
+            let row = v_flex()
+                .w_full()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .items_center()
+                        .text_xs()
+                        .child(Icon::new(icon).size(px(12.)).text_color(color))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(p.text).child(name))
+                        .child(div().flex_shrink_0().text_color(p.text_tertiary).child(format::size(item.size))),
+                )
+                .when_some(err_msg, |d, why| {
+                    d.child(div().pl(px(18.)).text_xs().text_color(p.danger).overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::i18n::td(why)))
+                });
+            list = list.child(row);
+        }
+        box_el = box_el.child(list);
+    }
+    Some(box_el.into_any_element())
 }
 
 #[cfg(test)]

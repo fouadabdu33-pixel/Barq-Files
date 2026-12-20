@@ -69,6 +69,12 @@ pub struct OpState {
     open_dest: Option<std::path::PathBuf>,
     /// What the undo stack's top must hold for this operation to be undone from its card: a path it made.
     undo_mark: Option<Arc<std::sync::Mutex<Option<std::path::PathBuf>>>>,
+    /// Per-file outcomes shared with the copy engine (`fastcopy.rs`), for the TeraCopy-style file list.
+    file_log: Arc<std::sync::Mutex<Vec<rf_win::fileops::FileLogItem>>>,
+    /// Whether the TeraCopy-style file list is expanded on the transfer card.
+    show_files: bool,
+    /// Active filter on the file list: 0 = All, 1 = Copied, 2 = Skipped, 3 = Failed.
+    file_filter: u8,
 }
 
 /// A question from the copy engine, kept here so every window's strip or card can ask it, not
@@ -113,6 +119,9 @@ impl OpState {
             question: None,
             open_dest: None,
             undo_mark: None,
+            file_log: Default::default(),
+            show_files: true,
+            file_filter: 0,
         }
     }
 
@@ -460,6 +469,21 @@ impl Ops {
         cx.notify();
     }
 
+    pub(crate) fn toggle_show_files(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(op) = self.ops.iter_mut().find(|o| o.id == id) {
+            op.show_files = !op.show_files;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_file_filter(&mut self, id: u64, filter: u8, cx: &mut Context<Self>) {
+        if let Some(op) = self.ops.iter_mut().find(|o| o.id == id) {
+            op.file_filter = filter;
+            op.show_files = true;
+            cx.notify();
+        }
+    }
+
     /// The same answer for every name the copy asked about, from the strip or a card.
     pub(crate) fn answer(&mut self, id: u64, r: rf_win::fastcopy::Resolve, cx: &mut Context<Self>) {
         if let Some(reply) = self.answered(id, r) {
@@ -520,6 +544,9 @@ pub(crate) struct OpView {
     pub can_undo: bool,
     pub action: Option<ResultAction>,
     pub brief: xfer::Brief,
+    pub file_log: Vec<rf_win::fileops::FileLogItem>,
+    pub show_files: bool,
+    pub file_filter: u8,
 }
 
 impl OpState {
@@ -557,6 +584,9 @@ impl OpState {
             can_undo,
             action: self.action.clone(),
             brief: xfer::Brief { running, noticed: ran_ms >= xfer::CARD_APPEAR_MS, asking: question.is_some(), failed: matches!(self.phase, OpPhase::Failed(_)), dismissed: self.dismissed },
+            file_log: self.file_log.lock().map(|g| g.clone()).unwrap_or_default(),
+            show_files: self.show_files,
+            file_filter: self.file_filter,
         }
     }
 }
@@ -648,6 +678,7 @@ pub fn start_with_id(
     let paused = Arc::new(AtomicBool::new(false));
     let asking = Arc::new(AtomicBool::new(false));
     let bytes = Arc::new(ByteProgress::default());
+    let file_log = Arc::new(std::sync::Mutex::new(Vec::new()));
     // questions about the operation go to the window it was started from
     let origin = cx.active_window();
     let (tx, mut rx) = mpsc::unbounded::<Ev>();
@@ -657,6 +688,7 @@ pub fn start_with_id(
         ops.drop_old(cx);
         let mut op = OpState::new(id, title, cancel.clone(), paused.clone(), bytes.clone());
         op.asking = asking.clone();
+        op.file_log = file_log.clone();
         ops.ops.push(op);
         let tick = ops.began();
         // ring pictures an earlier colour left behind are given back to the toolkit now and then (see `transfer_view::release_retired`)
@@ -687,6 +719,7 @@ pub fn start_with_id(
     );
     tracker.paused = paused;
     tracker.bytes = bytes;
+    tracker.file_log = file_log;
     let atx = tx.clone();
     let waits = asking.clone();
     tracker.ask = Some(Box::new(move |list| {

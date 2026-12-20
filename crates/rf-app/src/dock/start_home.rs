@@ -57,11 +57,21 @@ pub(super) fn rec_line(when: When, date: &str, w: Words) -> String {
     }
 }
 
-/// Reads the recent documents and chooses the entries: the newest first, each once, only those still there. Each comes with its date
-/// written in the user's format (for an old one). Blocks (the disk, the shell thread): a worker thread.
-fn read_recs() -> Vec<(Pick, String)> {
+/// Reads the recently installed apps (shown first) and recent documents, newest first.
+/// Blocks (the disk, the shell thread): a worker thread.
+fn read_recs(apps: Arc<Vec<AppEntry>>) -> Vec<(Pick, String)> {
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    let picks = startrecent::choose(startrecent::recent_candidates(), now_ms, startrecent::LIMIT, |ms| toasts::local_day(ms.div_euclid(1000)), startrecent::still_there);
+    let day = |ms: i64| toasts::local_day(ms.div_euclid(1000));
+    // Show up to 4 newest installed apps first, then fill the remaining slots with recent files.
+    let app_picks = startrecent::choose(startrecent::recent_app_candidates(&apps, 4), now_ms, 4, day, startrecent::still_there);
+    let file_limit = startrecent::LIMIT.saturating_sub(app_picks.len());
+    let file_picks = if file_limit > 0 {
+        startrecent::choose(startrecent::recent_candidates(), now_ms, file_limit, day, startrecent::still_there)
+    } else {
+        Vec::new()
+    };
+    let mut picks = app_picks;
+    picks.extend(file_picks);
     if picks.is_empty() {
         return Vec::new();
     }
@@ -99,7 +109,8 @@ impl StartView {
             return;
         }
         self.recs_loaded = false;
-        let work = cx.background_spawn(async move { read_recs() });
+        let apps = self.apps.clone();
+        let work = cx.background_spawn(async move { read_recs(apps) });
         self._recs_task = Some(cx.spawn(async move |this, cx| {
             let read = work.await;
             let _ = this.update(cx, |me, cx| {
