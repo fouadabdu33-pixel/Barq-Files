@@ -229,10 +229,16 @@ pub(crate) fn grouped(all: &[Entry]) -> Vec<(Section, Vec<Entry>)> {
 
 // ---------------------------------------------------------------- the page
 
-/// The page: the intro, the lines that say whose is whose, then the sections.
+/// The page: Barq Icon Flow Studio at the top, followed by the intro and desktop settings sections.
 pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
     let text = |t: &'static str| div().pb_1().text_sm().text_color(p.text_secondary).child(t).into_any_element();
-    let mut out: Vec<AnyElement> = vec![text(intro()), text(parts::desktop_comes_with_the_dock()), text(whose_line()), text(layout_line())];
+    let mut out: Vec<AnyElement> = vec![
+        crate::icon_flow_page::section(p),
+        text(intro()),
+        text(parts::desktop_comes_with_the_dock()),
+        text(whose_line()),
+        text(layout_line()),
+    ];
     for (sec, rows) in grouped(&entries()) {
         out.push(section(p, sec.title()));
         for e in rows {

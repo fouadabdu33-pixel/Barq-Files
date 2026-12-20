@@ -42,6 +42,7 @@ mod disk_dupes;
 mod disk_usage;
 pub mod dock;
 mod desktop_page;
+mod icon_flow_page;
 mod dock_page;
 mod fluent_menu;
 mod flyout;
