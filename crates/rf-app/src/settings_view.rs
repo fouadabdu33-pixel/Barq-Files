@@ -6652,11 +6652,11 @@ fn download_update_now(cx: &mut App) {
     .detach();
 }
 
-const REPO_URL: &str = "https://github.com/fouadabdu33-pixel/rustyfiles";
-const SITE_URL: &str = "https://github.com/fouadabdu33-pixel/rustyfiles";
+const REPO_URL: &str = "https://github.com/fouadabdu33-pixel/Barq-Files";
+const SITE_URL: &str = "https://github.com/fouadabdu33-pixel/Barq-Files";
 const DISCORD_URL: &str = "https://discord.gg/rustyfiles";
-const ISSUES_URL: &str = "https://github.com/fouadabdu33-pixel/rustyfiles/issues/new";
-const RELEASES_URL: &str = "https://github.com/fouadabdu33-pixel/rustyfiles/releases";
+const ISSUES_URL: &str = "https://github.com/fouadabdu33-pixel/Barq-Files/issues/new";
+const RELEASES_URL: &str = "https://github.com/fouadabdu33-pixel/Barq-Files/releases";
 
 /// The About page's top: Barq Files logo and name.
 fn about_wordmark(p: &Palette) -> AnyElement {
