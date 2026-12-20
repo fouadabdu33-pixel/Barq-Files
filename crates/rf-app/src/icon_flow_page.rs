@@ -13,9 +13,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_win::icon_flow::{
     self, AnimConfig, AnimEffect, DanceStyle, DesktopIcon, DesktopSnapshot, FlowRect,
-    InstalledGadget, LayoutParams, SHAPES, SavedProfile, ShapeCategory,
+    LayoutParams, SHAPES, SavedProfile, ShapeCategory,
 };
 
+use crate::desktop_gadgets::{self, GadgetKind};
 use crate::theme::{self, Palette};
 
 struct FlowUiState {
@@ -27,8 +28,6 @@ struct FlowUiState {
     anim: AnimConfig,
     locked: HashSet<String>,
     profiles: Vec<SavedProfile>,
-    gadgets: Vec<InstalledGadget>,
-    gadgets_installed: bool,
     status: Option<String>,
 }
 
@@ -43,8 +42,6 @@ impl Default for FlowUiState {
             anim: AnimConfig::default(),
             locked: HashSet::new(),
             profiles: icon_flow::load_profiles(),
-            gadgets: icon_flow::list_installed_gadgets(),
-            gadgets_installed: icon_flow::gadgets_installed(),
             status: None,
         }
     }
@@ -624,10 +621,11 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
             g.params.flip_y = !g.params.flip_y;
         }));
 
-    // 4b. Dance Icon (Hover Dance — Desktop Icon Toy style)
+    // 4b. Dance Icon (Hover Dance — Desktop Icon Toy style with full Amplitude + Speed controls)
     let dancing = icon_flow::is_dancing();
     let cur_dance_style = icon_flow::dance_style();
     let cur_dance_amp = icon_flow::dance_intensity();
+    let cur_dance_spd = icon_flow::dance_speed();
     let dance_toggle = action_btn(
         "iflow-dance-toggle",
         p,
@@ -658,11 +656,25 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
     }
     let dance_amps = h_flex()
         .gap_1p5()
+        .flex_wrap()
         .items_center()
-        .child(div().text_xs().text_color(p.text_secondary).child("شدة الرقص:"))
-        .child(pill_btn("iflow-da-6", p, "ناعم (6px)", cur_dance_amp <= 7, |_, _| icon_flow::set_dance_intensity(6)))
-        .child(pill_btn("iflow-da-10", p, "متوسط (10px)", (8..=13).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(10)))
-        .child(pill_btn("iflow-da-16", p, "مرح (16px)", cur_dance_amp >= 14, |_, _| icon_flow::set_dance_intensity(16)));
+        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("درجة الحركة:"))
+        .child(pill_btn("iflow-da-2", p, "خفيف جداً (2px)", cur_dance_amp <= 2, |_, _| icon_flow::set_dance_intensity(2)))
+        .child(pill_btn("iflow-da-4", p, "ناعم (4px)", (3..=5).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(4)))
+        .child(pill_btn("iflow-da-7", p, "متوسط (7px)", (6..=8).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(7)))
+        .child(pill_btn("iflow-da-11", p, "واضح (11px)", (9..=13).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(11)))
+        .child(pill_btn("iflow-da-16", p, "قوي (16px)", cur_dance_amp >= 14, |_, _| icon_flow::set_dance_intensity(16)));
+
+    let dance_speeds = h_flex()
+        .gap_1p5()
+        .flex_wrap()
+        .items_center()
+        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("سرعة الرقص:"))
+        .child(pill_btn("iflow-sp-1", p, "بطيء جداً", cur_dance_spd == 1, |_, _| icon_flow::set_dance_speed(1)))
+        .child(pill_btn("iflow-sp-2", p, "بطيء", cur_dance_spd == 2, |_, _| icon_flow::set_dance_speed(2)))
+        .child(pill_btn("iflow-sp-3", p, "متوسط", cur_dance_spd == 3, |_, _| icon_flow::set_dance_speed(3)))
+        .child(pill_btn("iflow-sp-4", p, "سريع", cur_dance_spd == 4, |_, _| icon_flow::set_dance_speed(4)))
+        .child(pill_btn("iflow-sp-5", p, "فائق", cur_dance_spd == 5, |_, _| icon_flow::set_dance_speed(5)));
 
     let dance_card = v_flex()
         .w_full()
@@ -697,13 +709,14 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
                             div()
                                 .text_xs()
                                 .text_color(p.text_secondary)
-                                .child("عند تمرير الماوس على أي أيقونة في سطح المكتب تتحرك بتأثير خفيف وترجع لمكانها فوراً عند ابتعاد الماوس (تتوقف تلقائياً أثناء السحب أو النقر)."),
+                                .child("تحكّم بدرجة الحركة وسرعة الرقص لحظياً — ترجع الأيقونة لمكانها فوراً عند ابتعاد الماوس."),
                         ),
                 )
                 .child(dance_toggle),
         )
         .child(dance_styles)
-        .child(dance_amps);
+        .child(dance_amps)
+        .child(dance_speeds);
 
     let mut size_row = h_flex()
         .gap_1p5()
@@ -944,56 +957,54 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         );
     }
 
-    // 7. Desktop Gadgets (8GadgetPack / Windows Sidebar) Panel
-    let gadgets_gallery_btn = action_btn("iflow-gad-gallery", p, L::LayoutGrid, "معرض الأدوات (إضافة لسطح المكتب)", 1, move |_, _| {
-        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        g.status = Some(match icon_flow::open_gadgets_gallery() {
-            Ok(()) => "تم فتح معرض أدوات سطح المكتب (Gadgets) ✓".into(),
-            Err(e) => format!("تعذر فتح المعرض: {e}"),
-        });
+    // 7. 100% Built-in Native Barq Desktop Gadgets Panel (Zero External Programs!)
+    let open_all_gads = action_btn("iflow-gad-all", p, L::Sparkles, "تشغيل الأدوات الأساسية", 1, move |_, cx| {
+        desktop_gadgets::open_all(cx);
+        STATE.lock().unwrap_or_else(|e| e.into_inner()).status =
+            Some("تم تشغيل أدوات سطح المكتب المدمجة (المعالج والرام، الساعة، البطارية، الصوت) ✓".into());
     });
-    let gadgets_tools_btn = action_btn("iflow-gad-tools", p, L::Settings, "إعدادات 8GadgetPack", 0, move |_, _| {
-        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        g.status = Some(match icon_flow::open_8gadgetpack_tools() {
-            Ok(()) => "تم فتح إدارة 8GadgetPack ✓".into(),
-            Err(e) => format!("تعذر فتح 8GadgetPack: {e}"),
-        });
-    });
-    let gadgets_start_btn = action_btn("iflow-gad-start", p, L::Play, "تشغيل الأدوات", 0, move |_, _| {
-        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        g.status = Some(match icon_flow::start_gadgets_sidebar() {
-            Ok(()) => "تم تشغيل شريط أدوات سطح المكتب (Sidebar) ✓".into(),
-            Err(e) => format!("تعذر التشغيل: {e}"),
-        });
-    });
-    let gadgets_stop_btn = action_btn("iflow-gad-stop", p, L::Square, "إيقاف الأدوات", 2, move |_, _| {
-        let _ = icon_flow::stop_gadgets_sidebar();
-        STATE.lock().unwrap_or_else(|e| e.into_inner()).status = Some("تم إيقاف أدوات سطح المكتب (Sidebar) ✓".into());
+    let close_all_gads = action_btn("iflow-gad-close", p, L::Square, "إغلاق كل الأدوات", 2, move |_, cx| {
+        desktop_gadgets::close_all(cx);
+        STATE.lock().unwrap_or_else(|e| e.into_inner()).status =
+            Some("تم إغلاق جميع أدوات سطح المكتب المدمجة ✓".into());
     });
 
-    let mut gadgets_chips = h_flex().w_full().flex_wrap().gap_1();
-    for (gidx, gad) in st.gadgets.iter().enumerate() {
-        let gname = gad.name.clone();
-        gadgets_chips = gadgets_chips.child(
-            div()
-                .id(("iflow-gad-chip", gidx))
-                .px_2()
-                .py(px(3.))
+    let mut gadgets_grid = h_flex().w_full().flex_wrap().gap_2();
+    for (gidx, &kind) in GadgetKind::ALL.iter().enumerate() {
+        let on = desktop_gadgets::is_open(kind);
+        gadgets_grid = gadgets_grid.child(
+            h_flex()
+                .id(("iflow-gad-card", gidx))
+                .w(px(248.))
+                .p_2p5()
+                .gap_2()
+                .items_center()
                 .rounded(theme::RADIUS_SM)
-                .bg(p.content_bg.opacity(0.65))
-                .border_1()
-                .border_color(p.border)
-                .text_size(px(11.))
-                .text_color(p.text)
                 .cursor_pointer()
-                .hover(|s| s.bg(p.hover).border_color(cyan.opacity(0.6)))
-                .child(gname.clone())
-                .on_click(move |_, w, _| {
-                    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                    g.status = Some(match icon_flow::open_gadgets_gallery() {
-                        Ok(()) => format!("تم فتح معرض الأدوات لإضافة ({gname}) على سطح المكتب ✓"),
-                        Err(e) => format!("تعذر فتح المعرض: {e}"),
-                    });
+                .border_1()
+                .when(on, |d| d.bg(cyan.opacity(0.16)).border_color(cyan))
+                .when(!on, |d| d.bg(p.content_bg.opacity(0.65)).border_color(p.border).hover(|s| s.bg(p.hover)))
+                .child(Icon::new(kind.icon()).size(px(16.)).text_color(if on { green } else { cyan }))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(kind.title_ar()))
+                        .child(div().text_size(px(10.)).text_color(p.text_secondary).child(kind.desc_ar())),
+                )
+                .child(
+                    div()
+                        .px_1p5()
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(if on { green.opacity(0.20) } else { p.hover })
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if on { green } else { p.text_secondary })
+                        .child(if on { "مفعّل" } else { "تشغيل" }),
+                )
+                .on_click(move |_, w, cx| {
+                    desktop_gadgets::toggle(kind, cx);
                     w.refresh();
                 }),
         );
@@ -1002,11 +1013,11 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
     let gadgets_panel = v_flex()
         .w_full()
         .p_3()
-        .gap_2()
+        .gap_2p5()
         .rounded(theme::RADIUS_SM)
         .bg(p.content_bg.opacity(0.50))
         .border_1()
-        .border_color(cyan.opacity(0.35))
+        .border_color(cyan.opacity(0.40))
         .child(
             h_flex()
                 .w_full()
@@ -1022,43 +1033,19 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
                                 .text_sm()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.text)
-                                .child("أدوات سطح المكتب — Desktop Gadgets (8GadgetPack)"),
+                                .child("أدوات سطح المكتب المدمجة — Barq Gadgets (بدون أي برنامج خارجي)"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(p.text_secondary)
-                                .child(if st.gadgets_installed {
-                                    format!(
-                                        "متصل بـ 8GadgetPack · {} أداة مثبتة (المعالج، البطارية، الصوت، الساعة، الطقس وغيرها)",
-                                        st.gadgets.len()
-                                    )
-                                } else {
-                                    "8GadgetPack غير مثبت بعد على هذا الجهاز".into()
-                                }),
+                                .child("أدوات زجاجية عائمة مدمجة بالكامل داخل Barq Files — اسحب أي أداة بالماوس لوضعها في أي مكان على سطح المكتب."),
                         ),
-                ),
+                )
+                .child(open_all_gads)
+                .child(close_all_gads),
         )
-        .child(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap_1p5()
-                .child(gadgets_gallery_btn)
-                .child(gadgets_tools_btn)
-                .child(gadgets_start_btn)
-                .child(gadgets_stop_btn),
-        )
-        .when(!st.gadgets.is_empty(), |d| {
-            d.child(
-                div()
-                    .id("iflow-gad-list")
-                    .w_full()
-                    .max_h(px(110.))
-                    .overflow_y_scroll()
-                    .child(gadgets_chips),
-            )
-        });
+        .child(gadgets_grid);
 
     let refresh_btn = action_btn("iflow-refresh", p, L::RefreshCw, "تحديث الأيقونات", 0, move |w, cx| {
         refresh_snapshot_bg(Some(w.window_handle()), cx);
@@ -1214,8 +1201,6 @@ struct FlowView {
     anim: AnimConfig,
     locked: HashSet<String>,
     profiles: Vec<SavedProfile>,
-    gadgets: Vec<InstalledGadget>,
-    gadgets_installed: bool,
     status: Option<String>,
 }
 
@@ -1229,8 +1214,6 @@ impl FlowUiState {
             anim: self.anim,
             locked: self.locked.clone(),
             profiles: self.profiles.clone(),
-            gadgets: self.gadgets.clone(),
-            gadgets_installed: self.gadgets_installed,
             status: self.status.clone(),
         }
     }

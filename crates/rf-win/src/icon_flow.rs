@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -22,11 +22,14 @@ use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcess
 use windows::Win32::System::Memory::{
     MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
 };
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
+    GetSystemTimes, OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET, STRRET_CSTR, STRRET_OFFSET, STRRET_WSTR};
 use windows::Win32::UI::Shell::{
     FVM_ICON, FWF_AUTOARRANGE, FWF_NOICONS, FWF_SNAPTOGRID, IEnumIDList,
@@ -35,9 +38,10 @@ use windows::Win32::UI::Shell::{
     ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetWindowThreadProcessId,
-    SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SystemParametersInfoW,
-    WindowFromPoint,
+    FindWindowExW, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HTCAPTION, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetWindowLongPtrW, SystemParametersInfoW, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 use windows::core::{Interface, w};
 
@@ -1987,7 +1991,8 @@ pub fn spawn_animation(targets: Vec<IconPlacement>, cfg: AnimConfig) {
 static DANCE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DANCE_GEN: AtomicU64 = AtomicU64::new(0);
 static DANCE_STYLE: AtomicU8 = AtomicU8::new(0);
-static DANCE_INTENSITY: AtomicU8 = AtomicU8::new(10); // pixels (6..=22)
+static DANCE_INTENSITY: AtomicU8 = AtomicU8::new(4); // pixels (1..=20), default gentle 4px
+static DANCE_SPEED: AtomicU8 = AtomicU8::new(3); // 1=very slow .. 5=ultra fast
 static DANCE_RELOAD: AtomicBool = AtomicBool::new(false);
 
 pub fn is_dancing() -> bool {
@@ -2007,7 +2012,15 @@ pub fn dance_intensity() -> u8 {
 }
 
 pub fn set_dance_intensity(px: u8) {
-    DANCE_INTENSITY.store(px.clamp(4, 24), Ordering::Relaxed);
+    DANCE_INTENSITY.store(px.clamp(1, 20), Ordering::Relaxed);
+}
+
+pub fn dance_speed() -> u8 {
+    DANCE_SPEED.load(Ordering::Relaxed)
+}
+
+pub fn set_dance_speed(level: u8) {
+    DANCE_SPEED.store(level.clamp(1, 5), Ordering::Relaxed);
 }
 
 /// Signals the running Dance Icon thread to re-read icon home positions (e.g. after applying a shape).
@@ -2015,23 +2028,30 @@ pub fn notify_layout_changed() {
     DANCE_RELOAD.store(true, Ordering::SeqCst);
 }
 
-pub fn dance_offset(style: DanceStyle, step: u64, amp: i32) -> (i32, i32) {
-    let a = amp.clamp(4, 24) as f64;
-    let t = (step as f64) * 0.42;
+pub fn dance_offset(style: DanceStyle, step: u64, amp: i32, speed_level: u8) -> (i32, i32) {
+    let a = amp.clamp(1, 20) as f64;
+    let rate = match speed_level.clamp(1, 5) {
+        1 => 0.14,
+        2 => 0.24,
+        3 => 0.36,
+        4 => 0.54,
+        _ => 0.78,
+    };
+    let t = (step as f64) * rate;
     match style {
         DanceStyle::Wiggle => {
             // Classic Desktop Icon Toy playful sway + gentle hop
-            let dx = (t * 2.2).sin() * a;
-            let dy = -((t * 4.4).sin().abs() * a * 0.55);
+            let dx = (t * 2.1).sin() * a;
+            let dy = -((t * 4.2).sin().abs() * a * 0.55);
             (dx.round() as i32, dy.round() as i32)
         }
         DanceStyle::Hop => {
-            let dy = -((t * 3.0).sin().abs() * a * 1.15);
+            let dy = -((t * 2.8).sin().abs() * a * 1.15);
             (0, dy.round() as i32)
         }
         DanceStyle::Orbit => {
             let r = a * 0.85;
-            ((t * 1.9).cos().mul_add(r, 0.0).round() as i32, (t * 1.9).sin().mul_add(r, 0.0).round() as i32)
+            ((t * 1.8).cos().mul_add(r, 0.0).round() as i32, (t * 1.8).sin().mul_add(r, 0.0).round() as i32)
         }
         DanceStyle::Jiggle => {
             const PATTERN: [(f64, f64); 6] = [
@@ -2300,10 +2320,18 @@ pub fn start_dance() {
                     }
                     let style = dance_style();
                     let amp = dance_intensity() as i32;
-                    let (dx, dy) = dance_offset(style, step, amp);
+                    let spd = dance_speed();
+                    let (dx, dy) = dance_offset(style, step, amp, spd);
                     step = step.wrapping_add(1);
                     remote.set_pos(lv, idx, home.x + dx, home.y + dy);
-                    std::thread::sleep(Duration::from_millis(33));
+                    let delay = match spd {
+                        1 => 56,
+                        2 => 44,
+                        3 => 34,
+                        4 => 26,
+                        _ => 20,
+                    };
+                    std::thread::sleep(Duration::from_millis(delay));
                 }
                 None => {
                     restore_active(&mut active);
@@ -2320,120 +2348,150 @@ pub fn start_dance() {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Desktop Gadgets (8GadgetPack / Windows Sidebar) Integration
+// Built-in Barq Desktop Gadgets Telemetry & Window Helpers (100% Native — Zero External Apps!)
 // -------------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-pub struct InstalledGadget {
-    pub name: String,
-    pub folder_name: String,
-    pub path: PathBuf,
+pub struct DriveMetric {
+    pub label: String,
+    pub used_gb: f64,
+    pub total_gb: f64,
+    pub used_pct: u8,
 }
 
-fn sidebar_exe() -> PathBuf {
-    PathBuf::from(r"C:\Program Files\Windows Sidebar\sidebar.exe")
+#[derive(Debug, Clone)]
+pub struct SystemMetrics {
+    pub cpu_pct: u8,
+    pub ram_pct: u8,
+    pub ram_used_gb: f64,
+    pub ram_total_gb: f64,
+    pub battery_present: bool,
+    pub battery_pct: u8,
+    pub battery_charging: bool,
+    pub volume_pct: u8,
+    pub volume_muted: bool,
+    pub drives: Vec<DriveMetric>,
 }
 
-fn gadgetpack_exe() -> PathBuf {
-    PathBuf::from(r"C:\Program Files\Windows Sidebar\8GadgetPack.exe")
+static LAST_CPU: std::sync::LazyLock<std::sync::Mutex<Option<(u64, u64)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn ft_u64(ft: FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
 }
 
-pub fn gadgets_installed() -> bool {
-    sidebar_exe().exists()
-}
-
-pub fn gadgets_running() -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("tasklist")
-        .args(["/FI", "IMAGENAME eq sidebar.exe", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("sidebar.exe"))
-}
-
-pub fn list_installed_gadgets() -> Vec<InstalledGadget> {
-    let mut dirs = vec![
-        PathBuf::from(r"C:\Program Files\Windows Sidebar\Gadgets"),
-        PathBuf::from(r"C:\Program Files\Windows Sidebar\Shared Gadgets"),
-    ];
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local).join(r"Microsoft\Windows Sidebar\Gadgets"));
+fn read_cpu_pct() -> u8 {
+    let mut idle = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    if unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.is_err() {
+        return 0;
     }
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let folder_name = entry.file_name().to_string_lossy().into_owned();
-            if !folder_name.to_ascii_lowercase().ends_with(".gadget") {
-                continue;
-            }
-            let lower = folder_name.to_ascii_lowercase();
-            if !seen.insert(lower) {
-                continue;
-            }
-            let name = parse_gadget_xml_name(&path)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    folder_name
-                        .trim_end_matches(".gadget")
-                        .trim_end_matches(".Gadget")
-                        .replace('_', " ")
-                });
-            out.push(InstalledGadget { name, folder_name, path });
+    let idle_v = ft_u64(idle);
+    let total_v = ft_u64(kernel).saturating_add(ft_u64(user));
+    let mut prev = LAST_CPU.lock().unwrap_or_else(|e| e.into_inner());
+    let pct = if let Some((pi, pt)) = *prev {
+        let di = idle_v.saturating_sub(pi);
+        let dt = total_v.saturating_sub(pt);
+        if dt > 0 {
+            (((dt.saturating_sub(di)) as f64 / dt as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+        } else {
+            0
         }
+    } else {
+        0
+    };
+    *prev = Some((idle_v, total_v));
+    pct
+}
+
+fn read_ram() -> (u8, f64, f64) {
+    let mut ms = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut ms) }.is_ok() && ms.ullTotalPhys > 0 {
+        let total = ms.ullTotalPhys as f64 / (1024.0 * 1024.0 * 1024.0);
+        let used = (ms.ullTotalPhys.saturating_sub(ms.ullAvailPhys)) as f64 / (1024.0 * 1024.0 * 1024.0);
+        (ms.dwMemoryLoad.min(100) as u8, used, total)
+    } else {
+        (0, 0.0, 0.0)
     }
-    out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
-    out
 }
 
-fn parse_gadget_xml_name(dir: &std::path::Path) -> Option<String> {
-    let xml = std::fs::read_to_string(dir.join("gadget.xml")).ok()?;
-    let start = xml.find("<name>")? + 6;
-    let end = xml[start..].find("</name>")?;
-    Some(xml[start..start + end].trim().to_string())
-}
-
-pub fn open_gadgets_gallery() -> anyhow::Result<()> {
-    let exe = sidebar_exe();
-    if !exe.exists() {
-        anyhow::bail!("8GadgetPack غير مثبت في C:\\Program Files\\Windows Sidebar");
+pub fn read_system_metrics() -> SystemMetrics {
+    let cpu_pct = read_cpu_pct();
+    let (ram_pct, ram_used_gb, ram_total_gb) = read_ram();
+    let bat = crate::sysstatus::power::read();
+    let aud = crate::sysstatus::audio::read_once();
+    let drives: Vec<DriveMetric> = crate::drives::list_drives()
+        .into_iter()
+        .filter(|d| d.total > 0)
+        .take(5)
+        .map(|d| {
+            let total_gb = d.total as f64 / (1024.0 * 1024.0 * 1024.0);
+            let used_bytes = d.total.saturating_sub(d.free);
+            let used_gb = used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+            let used_pct = ((used_bytes as f64 / d.total as f64) * 100.0).round().clamp(0.0, 100.0) as u8;
+            let label = format!("{}:", d.letter);
+            DriveMetric { label, used_gb, total_gb, used_pct }
+        })
+        .collect();
+    SystemMetrics {
+        cpu_pct,
+        ram_pct,
+        ram_used_gb,
+        ram_total_gb,
+        battery_present: bat.present,
+        battery_pct: bat.percent.unwrap_or(100),
+        battery_charging: bat.charging,
+        volume_pct: crate::sysstatus::audio::percent(aud.volume),
+        volume_muted: aud.muted,
+        drives,
     }
-    std::process::Command::new(exe).arg("/showGadgets").spawn()?;
-    Ok(())
 }
 
-pub fn open_8gadgetpack_tools() -> anyhow::Result<()> {
-    let exe = gadgetpack_exe();
-    if !exe.exists() {
-        return open_gadgets_gallery();
+/// Marks a floating Barq Gadget window as a tool window (hidden from Alt+Tab and taskbar).
+pub fn make_gadget_window_tool(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
     }
-    std::process::Command::new(exe).spawn()?;
-    Ok(())
-}
-
-pub fn start_gadgets_sidebar() -> anyhow::Result<()> {
-    let exe = sidebar_exe();
-    if !exe.exists() {
-        anyhow::bail!("8GadgetPack غير مثبت");
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
     }
-    std::process::Command::new(exe).spawn()?;
-    Ok(())
 }
 
-pub fn stop_gadgets_sidebar() -> anyhow::Result<()> {
+/// Starts native OS dragging of a frameless floating gadget window when the user holds left mouse.
+pub fn begin_window_drag(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+        let _ = ReleaseCapture();
+        let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
+    }
+}
+
+pub fn lock_workstation() {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("taskkill")
-        .args(["/F", "/IM", "sidebar.exe"])
+    let _ = std::process::Command::new("rundll32.exe")
+        .args(["user32.dll,LockWorkStation"])
         .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    Ok(())
+        .spawn();
+}
+
+pub fn sleep_workstation() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("rundll32.exe")
+        .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
 }
 
 // -------------------------------------------------------------------------------------------------
