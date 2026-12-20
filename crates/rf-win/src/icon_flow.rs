@@ -27,9 +27,7 @@ use windows::Win32::System::Threading::{
     GetSystemTimes, OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET, STRRET_CSTR, STRRET_OFFSET, STRRET_WSTR};
 use windows::Win32::UI::Shell::{
     FVM_ICON, FWF_AUTOARRANGE, FWF_NOICONS, FWF_SNAPTOGRID, IEnumIDList,
@@ -39,9 +37,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetWindowLongPtrW,
-    GetWindowThreadProcessId, HTCAPTION, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SendMessageW, SetWindowLongPtrW, SystemParametersInfoW, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW, WindowFromPoint,
+    GetWindowRect, GetWindowThreadProcessId, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    WindowFromPoint,
 };
 use windows::core::{Interface, w};
 
@@ -2464,15 +2463,65 @@ pub fn make_gadget_window_tool(hwnd_raw: isize) {
     }
 }
 
-/// Starts native OS dragging of a frameless floating gadget window when the user holds left mouse.
-pub fn begin_window_drag(hwnd_raw: isize) {
+/// Returns the current cursor position in physical screen pixels.
+pub fn get_cursor_screen_pos() -> (i32, i32) {
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+        (pt.x, pt.y)
+    } else {
+        (0, 0)
+    }
+}
+
+/// Returns the current top-left origin of a window in physical screen pixels.
+pub fn get_window_origin(hwnd_raw: isize) -> Option<(i32, i32)> {
+    if hwnd_raw == 0 {
+        return None;
+    }
+    let mut rc = RECT::default();
+    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+        Some((rc.left, rc.top))
+    } else {
+        None
+    }
+}
+
+/// Moves a floating gadget window smoothly without entering a blocking modal Win32 drag loop.
+pub fn set_window_origin(hwnd_raw: isize, x: i32, y: i32) {
     if hwnd_raw == 0 {
         return;
     }
+    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
     unsafe {
-        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
-        let _ = ReleaseCapture();
-        let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Resizes a floating gadget window in physical pixels (keeping its current top-left position).
+pub fn set_window_size(hwnd_raw: isize, w: i32, h: i32) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            w.max(120),
+            h.max(44),
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
 }
 

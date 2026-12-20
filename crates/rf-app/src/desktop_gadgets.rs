@@ -1,14 +1,13 @@
 //! Built-in Native Barq Desktop Gadgets (100% self-contained in Rust + GPUI — zero external apps!).
 //!
-//! Renders sleek, modern, draggable dark-glass floating desktop widgets for:
-//! - CPU & RAM Pro Meter (with live sparkline)
-//! - Digital Clock & Quick Power (Lock / Sleep)
-//! - Smart Battery Gauge
-//! - Interactive Volume Equalizer (click any bar or Mute to control Windows audio live)
-//! - Disk Space Monitor (C:, D:, E:, ...)
-//! - All-in-One Compact HUD Bar
+//! - Uses `WindowKind::Normal` + `WS_EX_TOOLWINDOW` so gadgets stay stably on the desktop
+//!   (never auto-dismissing when clicking elsewhere, and hidden from Alt+Tab & taskbar).
+//! - Uses non-blocking `SetWindowPos` mouse-move dragging (zero modal freeze!).
+//! - Supports live interactive resizing (`−` / `+` buttons right on every gadget, plus scale presets
+//!   in Settings -> Desktop: 80% / 100% / 125% / 150%).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -72,26 +71,52 @@ impl GadgetKind {
         }
     }
 
-    fn size(self) -> (f32, f32) {
+    fn base_size(self) -> (f32, f32) {
         match self {
-            Self::CpuRam => (232.0, 148.0),
-            Self::ClockPower => (232.0, 118.0),
-            Self::Battery => (232.0, 92.0),
-            Self::Volume => (232.0, 108.0),
-            Self::Drives => (232.0, 174.0),
-            Self::HudBar => (420.0, 56.0),
+            Self::CpuRam => (236.0, 152.0),
+            Self::ClockPower => (236.0, 122.0),
+            Self::Battery => (236.0, 96.0),
+            Self::Volume => (236.0, 112.0),
+            Self::Drives => (236.0, 178.0),
+            Self::HudBar => (430.0, 58.0),
         }
     }
 
     fn default_offset_y(self) -> f32 {
         match self {
             Self::CpuRam => 24.0,
-            Self::ClockPower => 184.0,
-            Self::Battery => 314.0,
-            Self::Volume => 418.0,
-            Self::Drives => 538.0,
+            Self::ClockPower => 188.0,
+            Self::Battery => 322.0,
+            Self::Volume => 430.0,
+            Self::Drives => 554.0,
             Self::HudBar => 24.0,
         }
+    }
+}
+
+/// Global default scale percentage (80 / 100 / 125 / 150) for newly opened or bulk-resized gadgets.
+static GLOBAL_SCALE_PCT: AtomicU8 = AtomicU8::new(100);
+
+pub fn global_scale_pct() -> u8 {
+    GLOBAL_SCALE_PCT.load(Ordering::Relaxed)
+}
+
+pub fn set_global_scale_pct(pct: u8, cx: &mut App) {
+    let clamped = pct.clamp(75, 160);
+    GLOBAL_SCALE_PCT.store(clamped, Ordering::Relaxed);
+    let entries: Vec<(GadgetKind, AnyWindowHandle)> = OPEN_GADGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(&k, &h)| (k, h))
+        .collect();
+    for (kind, handle) in entries {
+        let _ = handle.update(cx, |root, win, cx| {
+            if let Ok(view) = root.downcast::<GadgetView>() {
+                view.update(cx, |v, cx| v.apply_scale(clamped, win, cx));
+            }
+            let _ = kind;
+        });
     }
 }
 
@@ -139,7 +164,10 @@ pub fn open(kind: GadgetKind, cx: &mut App) {
     if is_open(kind) {
         return;
     }
-    let (w, h) = kind.size();
+    let scale_pct = global_scale_pct();
+    let sc = scale_pct as f32 / 100.0;
+    let (bw, bh) = kind.base_size();
+    let (w, h) = ((bw * sc).round(), (bh * sc).round());
     let display = cx.primary_display().map(|d| d.bounds());
     let origin = match display {
         Some(d) => {
@@ -152,13 +180,15 @@ pub fn open(kind: GadgetKind, cx: &mut App) {
         None => point(px(120.0), px(kind.default_offset_y())),
     };
     let bounds = Bounds::new(origin, size(px(w), px(h)));
+    // WindowKind::Normal + WS_EX_TOOLWINDOW: stays stably on screen (never auto-dismisses like PopUp)
+    // and remains hidden from Alt+Tab and the taskbar!
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         window_background: WindowBackgroundAppearance::Transparent,
         focus: false,
         show: true,
-        kind: WindowKind::PopUp,
+        kind: WindowKind::Normal,
         is_movable: true,
         is_resizable: false,
         ..Default::default()
@@ -169,22 +199,35 @@ pub fn open(kind: GadgetKind, cx: &mut App) {
         icon_flow::make_gadget_window_tool(hwnd);
         let handle = window.window_handle();
         OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).insert(kind, handle);
-        cx.new(|cx| GadgetView::new(kind, hwnd, cx))
+        cx.new(|cx| GadgetView::new(kind, hwnd, scale_pct, cx))
     });
     if let Err(e) = res {
         log::error!("barq gadget open ({kind:?}): {e:#}");
     }
 }
 
+struct DragState {
+    start_cursor: (i32, i32),
+    start_win: (i32, i32),
+}
+
 struct GadgetView {
     kind: GadgetKind,
     hwnd: isize,
+    scale_pct: u8,
+    drag: Option<DragState>,
     metrics: SystemMetrics,
     cpu_history: Vec<u8>,
 }
 
+impl Drop for GadgetView {
+    fn drop(&mut self) {
+        OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.kind);
+    }
+}
+
 impl GadgetView {
-    fn new(kind: GadgetKind, hwnd: isize, cx: &mut Context<Self>) -> Self {
+    fn new(kind: GadgetKind, hwnd: isize, scale_pct: u8, cx: &mut Context<Self>) -> Self {
         let initial = icon_flow::read_system_metrics();
         cx.spawn(async move |this, cx| {
             loop {
@@ -210,29 +253,82 @@ impl GadgetView {
         Self {
             kind,
             hwnd,
+            scale_pct,
+            drag: None,
             cpu_history: vec![initial.cpu_pct; 6],
             metrics: initial,
         }
     }
 
-    fn header(&self, title: &'static str, accent: Hsla) -> Stateful<Div> {
+    fn sc(&self) -> f32 {
+        self.scale_pct as f32 / 100.0
+    }
+
+    fn apply_scale(&mut self, next_pct: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let clamped = next_pct.clamp(75, 160);
+        self.scale_pct = clamped;
+        let sc = clamped as f32 / 100.0;
+        let (bw, bh) = self.kind.base_size();
+        let dpr = window.scale_factor();
+        let phys_w = (bw * sc * dpr).round() as i32;
+        let phys_h = (bh * sc * dpr).round() as i32;
+        icon_flow::set_window_size(self.hwnd, phys_w, phys_h);
+        cx.notify();
+    }
+
+    fn start_drag(&mut self) {
+        if let Some(win_origin) = icon_flow::get_window_origin(self.hwnd) {
+            self.drag = Some(DragState {
+                start_cursor: icon_flow::get_cursor_screen_pos(),
+                start_win: win_origin,
+            });
+        }
+    }
+
+    fn step_drag(&mut self) {
+        if let Some(d) = &self.drag {
+            let (cx, cy) = icon_flow::get_cursor_screen_pos();
+            let nx = d.start_win.0 + (cx - d.start_cursor.0);
+            let ny = d.start_win.1 + (cy - d.start_cursor.1);
+            icon_flow::set_window_origin(self.hwnd, nx, ny);
+        }
+    }
+
+    fn end_drag(&mut self) {
+        self.drag = None;
+    }
+
+    fn header(&self, title: &'static str, accent: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
         let kind = self.kind;
-        let hwnd = self.hwnd;
+        let sc = self.sc();
+        let cur_pct = self.scale_pct;
+        let mini_btn = |id: (&'static str, usize), lbl: &'static str, hover_bg: Hsla| {
+            div()
+                .id(id)
+                .size(px(18. * sc))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .text_size(px(11. * sc))
+                .text_color(gpui_kit::rgba(0x94A3B8DD))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).text_color(gpui_kit::rgb(0xFFFFFF)))
+                .child(lbl)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+
         h_flex()
             .id(("gad-hdr", kind as usize))
             .w_full()
-            .gap_1p5()
+            .gap_1()
             .items_center()
-            .cursor_grab()
-            .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                icon_flow::begin_window_drag(hwnd);
-            })
-            .child(Icon::new(kind.icon()).size(px(12.)).text_color(accent))
+            .child(Icon::new(kind.icon()).size(px(12. * sc)).text_color(accent))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(11.))
+                    .text_size(px(11. * sc))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(gpui_kit::rgba(0xE2E8F0EE))
                     .overflow_hidden()
@@ -240,27 +336,31 @@ impl GadgetView {
                     .text_ellipsis()
                     .child(title),
             )
+            // Shrink (-)
             .child(
-                div()
-                    .id(("gad-x", kind as usize))
-                    .size(px(18.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .text_size(px(11.))
-                    .text_color(gpui_kit::rgba(0x94A3B8CC))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(gpui_kit::rgba(0xEF444444)).text_color(gpui_kit::rgb(0xFFFFFF)))
-                    .child("×")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                mini_btn(("gad-sm", kind as usize), "−", gpui_kit::rgba(0x38BDF844).into())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_scale(cur_pct.saturating_sub(15), window, cx);
+                    })),
+            )
+            // Grow (+)
+            .child(
+                mini_btn(("gad-lg", kind as usize), "+", gpui_kit::rgba(0x38BDF844).into())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_scale(cur_pct.saturating_add(15), window, cx);
+                    })),
+            )
+            // Close (×)
+            .child(
+                mini_btn(("gad-x", kind as usize), "×", gpui_kit::rgba(0xEF444455).into())
                     .on_click(move |_, _, cx| {
                         close(kind, cx);
                     }),
             )
     }
 
-    fn render_cpu_ram(&self) -> AnyElement {
+    fn render_cpu_ram(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
         let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
         let violet: Hsla = gpui_kit::rgb(0xA78BFA).into();
         let m = &self.metrics;
@@ -268,25 +368,25 @@ impl GadgetView {
         let gauge = |label: &'static str, pct: u8, sub: String, col: Hsla| {
             v_flex()
                 .w_full()
-                .gap(px(3.))
+                .gap(px(3. * sc))
                 .child(
                     h_flex()
                         .w_full()
                         .items_baseline()
                         .justify_between()
-                        .child(div().text_size(px(11.)).text_color(gpui_kit::rgba(0xCBD5E1DD)).child(label))
+                        .child(div().text_size(px(11. * sc)).text_color(gpui_kit::rgba(0xCBD5E1DD)).child(label))
                         .child(
                             h_flex()
                                 .gap_1p5()
                                 .items_baseline()
-                                .child(div().text_size(px(10.)).text_color(gpui_kit::rgba(0x94A3B8CC)).child(sub))
-                                .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(col).child(format!("{pct}%"))),
+                                .child(div().text_size(px(10. * sc)).text_color(gpui_kit::rgba(0x94A3B8CC)).child(sub))
+                                .child(div().text_size(px(13. * sc)).font_weight(FontWeight::BOLD).text_color(col).child(format!("{pct}%"))),
                         ),
                 )
                 .child(
                     div()
                         .w_full()
-                        .h(px(7.))
+                        .h(px(7. * sc))
                         .rounded_full()
                         .bg(gpui_kit::rgba(0xFFFFFF18))
                         .overflow_hidden()
@@ -296,11 +396,11 @@ impl GadgetView {
 
         let spark = h_flex()
             .w_full()
-            .h(px(24.))
+            .h(px(24. * sc))
             .gap(px(3.))
             .items_end()
             .children(self.cpu_history.iter().map(|&v| {
-                let h = (24.0 * (v as f32 / 100.0)).max(3.0);
+                let h = (24.0 * sc * (v as f32 / 100.0)).max(3.0);
                 div()
                     .flex_1()
                     .h(px(h))
@@ -310,9 +410,9 @@ impl GadgetView {
 
         v_flex()
             .size_full()
-            .p_3()
-            .gap_2()
-            .child(self.header("المعالج والذاكرة · Barq", cyan))
+            .p(px(12. * sc))
+            .gap(px(7. * sc))
+            .child(self.header("المعالج والذاكرة", cyan, cx))
             .child(gauge("المعالج CPU", m.cpu_pct, String::new(), cyan))
             .child(gauge(
                 "الذاكرة RAM",
@@ -324,7 +424,8 @@ impl GadgetView {
             .into_any_element()
     }
 
-    fn render_clock_power(&self) -> AnyElement {
+    fn render_clock_power(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
         let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
         let amber: Hsla = gpui_kit::rgb(0xF59E0B).into();
         let now = chrono::Local::now();
@@ -335,7 +436,7 @@ impl GadgetView {
             div()
                 .id(id)
                 .flex_1()
-                .h(px(26.))
+                .h(px(26. * sc))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -343,7 +444,7 @@ impl GadgetView {
                 .bg(col.opacity(0.18))
                 .border_1()
                 .border_color(col.opacity(0.45))
-                .text_size(px(11.))
+                .text_size(px(11. * sc))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(col)
                 .cursor_pointer()
@@ -355,14 +456,14 @@ impl GadgetView {
 
         v_flex()
             .size_full()
-            .p_3()
-            .gap_1p5()
-            .child(self.header("الساعة والطاقة · Barq", cyan))
+            .p(px(12. * sc))
+            .gap(px(5. * sc))
+            .child(self.header("الساعة والطاقة", cyan, cx))
             .child(
                 div()
                     .w_full()
                     .text_center()
-                    .text_size(px(22.))
+                    .text_size(px(22. * sc))
                     .font_weight(FontWeight::BOLD)
                     .text_color(gpui_kit::rgb(0xF8FAFC))
                     .child(time_str),
@@ -371,7 +472,7 @@ impl GadgetView {
                 div()
                     .w_full()
                     .text_center()
-                    .text_size(px(11.))
+                    .text_size(px(11. * sc))
                     .text_color(gpui_kit::rgba(0x94A3B8DD))
                     .child(date_str),
             )
@@ -386,7 +487,8 @@ impl GadgetView {
             .into_any_element()
     }
 
-    fn render_battery(&self) -> AnyElement {
+    fn render_battery(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
         let m = &self.metrics;
         let pct = if m.battery_present { m.battery_pct } else { 100 };
         let col: Hsla = if pct >= 50 {
@@ -406,9 +508,9 @@ impl GadgetView {
 
         v_flex()
             .size_full()
-            .p_3()
-            .gap_2()
-            .child(self.header("البطارية · Barq", col))
+            .p(px(12. * sc))
+            .gap(px(7. * sc))
+            .child(self.header("البطارية", col, cx))
             .child(
                 h_flex()
                     .w_full()
@@ -417,7 +519,7 @@ impl GadgetView {
                     .child(
                         div()
                             .flex_1()
-                            .h(px(26.))
+                            .h(px(26. * sc))
                             .p(px(3.))
                             .rounded(px(7.))
                             .border_2()
@@ -431,24 +533,25 @@ impl GadgetView {
                                     .w(relative((pct as f32 / 100.0).max(0.05))),
                             ),
                     )
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(col).child(format!("{pct}%"))),
+                    .child(div().text_size(px(18. * sc)).font_weight(FontWeight::BOLD).text_color(col).child(format!("{pct}%"))),
             )
-            .child(div().text_size(px(10.)).text_color(gpui_kit::rgba(0xCBD5E1CC)).child(status))
+            .child(div().text_size(px(10. * sc)).text_color(gpui_kit::rgba(0xCBD5E1CC)).child(status))
             .into_any_element()
     }
 
     fn render_volume(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
         let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
         let muted = self.metrics.volume_muted;
         let pct = self.metrics.volume_pct;
         let col: Hsla = if muted { gpui_kit::rgb(0xEF4444).into() } else { cyan };
 
-        let mut eq = h_flex().w_full().h(px(34.)).gap(px(4.)).items_end();
+        let mut eq = h_flex().w_full().h(px(34. * sc)).gap(px(4.)).items_end();
         for i in 1..=12u8 {
             let target = ((i as f32) / 12.0).clamp(0.0, 1.0);
             let bar_pct = (target * 100.0).round() as u8;
             let lit = !muted && pct >= bar_pct.saturating_sub(4);
-            let bh = 10.0 + (i as f32) * 2.0;
+            let bh = (10.0 + (i as f32) * 2.0) * sc;
             eq = eq.child(
                 div()
                     .id(("gad-vol-b", i as usize))
@@ -477,7 +580,7 @@ impl GadgetView {
             .bg(col.opacity(0.18))
             .border_1()
             .border_color(col.opacity(0.45))
-            .text_size(px(10.))
+            .text_size(px(10. * sc))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(col)
             .cursor_pointer()
@@ -492,24 +595,25 @@ impl GadgetView {
 
         v_flex()
             .size_full()
-            .p_3()
-            .gap_2()
-            .child(self.header("مستوى الصوت · Barq", col))
+            .p(px(12. * sc))
+            .gap(px(7. * sc))
+            .child(self.header("مستوى الصوت", col, cx))
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(col).child(if muted { "مكتوم".into() } else { format!("{pct}%") }))
+                    .child(div().text_size(px(13. * sc)).font_weight(FontWeight::BOLD).text_color(col).child(if muted { "مكتوم".into() } else { format!("{pct}%") }))
                     .child(mute_btn),
             )
             .child(eq)
             .into_any_element()
     }
 
-    fn render_drives(&self) -> AnyElement {
+    fn render_drives(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
         let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
-        let mut rows = v_flex().w_full().gap_1p5();
+        let mut rows = v_flex().w_full().gap(px(5. * sc));
         for d in &self.metrics.drives {
             let col: Hsla = if d.used_pct >= 88 {
                 gpui_kit::rgb(0xEF4444).into()
@@ -526,14 +630,14 @@ impl GadgetView {
                         h_flex()
                             .w_full()
                             .justify_between()
-                            .text_size(px(10.))
+                            .text_size(px(10. * sc))
                             .child(div().font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(d.label.clone()))
                             .child(div().text_color(gpui_kit::rgba(0x94A3B8DD)).child(format!("{:.0}/{:.0} GB ({}%)", d.used_gb, d.total_gb, d.used_pct))),
                     )
                     .child(
                         div()
                             .w_full()
-                            .h(px(5.))
+                            .h(px(5. * sc))
                             .rounded_full()
                             .bg(gpui_kit::rgba(0xFFFFFF1A))
                             .overflow_hidden()
@@ -543,41 +647,38 @@ impl GadgetView {
         }
         v_flex()
             .size_full()
-            .p_3()
-            .gap_2()
-            .child(self.header("الأقراص · Barq", cyan))
+            .p(px(12. * sc))
+            .gap(px(7. * sc))
+            .child(self.header("الأقراص", cyan, cx))
             .child(rows)
             .into_any_element()
     }
 
-    fn render_hud_bar(&self) -> AnyElement {
+    fn render_hud_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
         let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
         let green: Hsla = gpui_kit::rgb(0x30D158).into();
         let violet: Hsla = gpui_kit::rgb(0xA78BFA).into();
         let m = &self.metrics;
         let now = chrono::Local::now().format("%I:%M %p").to_string();
-        let hwnd = self.hwnd;
         let kind = self.kind;
+        let cur_pct = self.scale_pct;
 
         let chip = |lbl: &'static str, val: String, col: Hsla| {
             h_flex()
                 .gap_1()
                 .items_baseline()
-                .child(div().text_size(px(10.)).text_color(gpui_kit::rgba(0x94A3B8CC)).child(lbl))
-                .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(col).child(val))
+                .child(div().text_size(px(10. * sc)).text_color(gpui_kit::rgba(0x94A3B8CC)).child(lbl))
+                .child(div().text_size(px(12. * sc)).font_weight(FontWeight::BOLD).text_color(col).child(val))
         };
 
         h_flex()
             .id("gad-hud")
             .size_full()
-            .px_3()
-            .gap_3()
+            .px(px(12. * sc))
+            .gap(px(10. * sc))
             .items_center()
-            .cursor_grab()
-            .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                icon_flow::begin_window_drag(hwnd);
-            })
-            .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(now))
+            .child(div().text_size(px(12. * sc)).font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(now))
             .child(chip("CPU", format!("{}%", m.cpu_pct), cyan))
             .child(chip("RAM", format!("{}%", m.ram_pct), violet))
             .child(chip("BAT", format!("{}%", if m.battery_present { m.battery_pct } else { 100 }), green))
@@ -585,13 +686,49 @@ impl GadgetView {
             .child(div().flex_1())
             .child(
                 div()
-                    .id("gad-hud-x")
-                    .size(px(18.))
+                    .id("gad-hud-sm")
+                    .size(px(18. * sc))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(4.))
-                    .text_size(px(11.))
+                    .text_size(px(11. * sc))
+                    .text_color(gpui_kit::rgba(0x94A3B8CC))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui_kit::rgba(0x38BDF844)).text_color(gpui_kit::rgb(0xFFFFFF)))
+                    .child("−")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_scale(cur_pct.saturating_sub(15), window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("gad-hud-lg")
+                    .size(px(18. * sc))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .text_size(px(11. * sc))
+                    .text_color(gpui_kit::rgba(0x94A3B8CC))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui_kit::rgba(0x38BDF844)).text_color(gpui_kit::rgb(0xFFFFFF)))
+                    .child("+")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_scale(cur_pct.saturating_add(15), window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("gad-hud-x")
+                    .size(px(18. * sc))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .text_size(px(11. * sc))
                     .text_color(gpui_kit::rgba(0x94A3B8CC))
                     .cursor_pointer()
                     .hover(|s| s.bg(gpui_kit::rgba(0xEF444444)).text_color(gpui_kit::rgb(0xFFFFFF)))
@@ -606,14 +743,15 @@ impl GadgetView {
 impl Render for GadgetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.kind {
-            GadgetKind::CpuRam => self.render_cpu_ram(),
-            GadgetKind::ClockPower => self.render_clock_power(),
-            GadgetKind::Battery => self.render_battery(),
+            GadgetKind::CpuRam => self.render_cpu_ram(cx),
+            GadgetKind::ClockPower => self.render_clock_power(cx),
+            GadgetKind::Battery => self.render_battery(cx),
             GadgetKind::Volume => self.render_volume(cx),
-            GadgetKind::Drives => self.render_drives(),
-            GadgetKind::HudBar => self.render_hud_bar(),
+            GadgetKind::Drives => self.render_drives(cx),
+            GadgetKind::HudBar => self.render_hud_bar(cx),
         };
         div()
+            .id(("gad-root", self.kind as usize))
             .size_full()
             .rounded(theme::RADIUS)
             .bg(gpui_kit::rgba(0x0B1221E6))
@@ -621,6 +759,32 @@ impl Render for GadgetView {
             .border_color(gpui_kit::rgba(0x38BDF855))
             .shadow_lg()
             .overflow_hidden()
+            .cursor_grab()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.start_drag();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    this.step_drag();
+                } else if this.drag.is_some() {
+                    this.end_drag();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.end_drag();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.end_drag();
+                }),
+            )
             .child(body)
     }
 }

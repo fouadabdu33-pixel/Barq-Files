@@ -1010,6 +1010,17 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         );
     }
 
+    let cur_gad_scale = desktop_gadgets::global_scale_pct();
+    let gad_scale_row = h_flex()
+        .gap_1p5()
+        .flex_wrap()
+        .items_center()
+        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("حجم الأدوات:"))
+        .child(pill_btn("iflow-gs-80", p, "صغير (80%)", cur_gad_scale <= 85, |_, cx| desktop_gadgets::set_global_scale_pct(80, cx)))
+        .child(pill_btn("iflow-gs-100", p, "متوسط (100%)", (86..=110).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(100, cx)))
+        .child(pill_btn("iflow-gs-125", p, "كبير (125%)", (111..=135).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(125, cx)))
+        .child(pill_btn("iflow-gs-150", p, "ضخم (150%)", cur_gad_scale >= 136, |_, cx| desktop_gadgets::set_global_scale_pct(150, cx)));
+
     let gadgets_panel = v_flex()
         .w_full()
         .p_3()
@@ -1039,12 +1050,13 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
                             div()
                                 .text_xs()
                                 .text_color(p.text_secondary)
-                                .child("أدوات زجاجية عائمة مدمجة بالكامل داخل Barq Files — اسحب أي أداة بالماوس لوضعها في أي مكان على سطح المكتب."),
+                                .child("اسحب أي أداة بالماوس لتحريكها لأي مكان، واضغط (− / +) على الأداة أو اختر الحجم هنا لتكبيرها وتصغيرها لحظياً."),
                         ),
                 )
                 .child(open_all_gads)
                 .child(close_all_gads),
         )
+        .child(gad_scale_row)
         .child(gadgets_grid);
 
     let refresh_btn = action_btn("iflow-refresh", p, L::RefreshCw, "تحديث الأيقونات", 0, move |w, cx| {
