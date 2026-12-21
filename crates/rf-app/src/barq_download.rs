@@ -1,80 +1,142 @@
-//! Barq Download (برق داونلود) — Built-in accelerated file & video download engine
-//! supporting aria2c (multi-connection), yt-dlp (YouTube/social/HLS videos), native Rust HTTP fallback,
-//! smart IDM-style auto-categorization, and a zero-CPU loopback HTTP bridge (127.0.0.1:16899)
-//! for the Barq Download Chrome/Edge/Brave/Firefox browser extension.
+//! Barq Download (برق داونلود) — Native Rust IDM-style multi-segment download manager
+//! with real Pause/Resume, configurable parallel segments (4 / 8 / 16 / 32),
+//! IDM-style per-category save folders, standalone floating download popup window,
+//! and a zero-CPU loopback HTTP bridge (127.0.0.1:16899) for Chrome/Edge/Brave/Firefox.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use gpui_kit::assets::IconName as L;
+use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::theme::{self, Palette};
+
 pub const BRIDGE_PORT: u16 = 16899;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Quality {
-    Best,
-    #[serde(rename = "1080")]
-    P1080,
-    #[serde(rename = "720")]
-    P720,
-    Audio,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BarqDownloadConfig {
+    /// Number of parallel connections/segments per file (4, 8, 16, 32).
+    pub segments: u8,
+    /// Automatically open the standalone IDM-style floating download window on new downloads.
+    pub show_popup: bool,
+    pub dir_archives: String,
+    pub dir_videos: String,
+    pub dir_programs: String,
+    pub dir_music: String,
+    pub dir_documents: String,
+    pub dir_general: String,
 }
 
-impl Default for Quality {
+impl Default for BarqDownloadConfig {
     fn default() -> Self {
-        Self::Best
+        let base = dirs::download_dir()
+            .unwrap_or_else(|| PathBuf::from(r"C:\Downloads"))
+            .join("Barq Downloads");
+        Self {
+            segments: 16,
+            show_popup: true,
+            dir_archives: base.join("المضغوطات").to_string_lossy().into_owned(),
+            dir_videos: base.join("الفيديوهات").to_string_lossy().into_owned(),
+            dir_programs: base.join("البرامج").to_string_lossy().into_owned(),
+            dir_music: base.join("الموسيقى").to_string_lossy().into_owned(),
+            dir_documents: base.join("المستندات").to_string_lossy().into_owned(),
+            dir_general: base.join("ملفات عامة").to_string_lossy().into_owned(),
+        }
     }
 }
 
-impl Quality {
-    pub fn label_ar(self) -> &'static str {
-        match self {
-            Self::Best => "أفضل جودة",
-            Self::P1080 => "1080p HD",
-            Self::P720 => "720p",
-            Self::Audio => "صوت MP3",
-        }
-    }
+fn config_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("rustyfiles")
+        .join("barq_download_config.json")
+}
 
-    pub fn label_en(self) -> &'static str {
-        match self {
-            Self::Best => "Best",
-            Self::P1080 => "1080p",
-            Self::P720 => "720p",
-            Self::Audio => "Audio",
-        }
-    }
+static CONFIG: LazyLock<Mutex<BarqDownloadConfig>> = LazyLock::new(|| {
+    let p = config_path();
+    let cfg = std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<BarqDownloadConfig>(&s).ok())
+        .unwrap_or_default();
+    Mutex::new(cfg)
+});
 
-    fn ytdlp_format(self) -> &'static str {
-        match self {
-            Self::Best => "bv*+ba/b",
-            Self::P1080 => "bv*[height<=1080]+ba/b[height<=1080]/b",
-            Self::P720 => "bv*[height<=720]+ba/b[height<=720]/b",
-            Self::Audio => "ba/b",
-        }
+pub fn config() -> BarqDownloadConfig {
+    CONFIG.lock().clone()
+}
+
+pub fn update_config(f: impl FnOnce(&mut BarqDownloadConfig)) {
+    let mut g = CONFIG.lock();
+    f(&mut g);
+    let snap = g.clone();
+    drop(g);
+    let p = config_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(txt) = serde_json::to_string_pretty(&snap) {
+        let _ = std::fs::write(p, txt);
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TaskKind {
-    File,
-    Video,
-    Audio,
+pub enum Category {
+    Archives,
+    Videos,
+    Programs,
+    Music,
+    Documents,
+    General,
 }
 
-impl TaskKind {
-    pub fn badge_ar(self) -> &'static str {
+impl Category {
+    pub fn label_ar(self) -> &'static str {
         match self {
-            Self::File => "ملف",
-            Self::Video => "فيديو",
-            Self::Audio => "صوت",
+            Self::Archives => "المضغوطات",
+            Self::Videos => "الفيديوهات",
+            Self::Programs => "البرامج",
+            Self::Music => "الموسيقى",
+            Self::Documents => "المستندات",
+            Self::General => "ملفات عامة",
         }
+    }
+
+    pub fn from_filename(name: &str) -> Self {
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "iso" | "bz2" => Self::Archives,
+            "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "wmv" | "ts" | "m4v" => Self::Videos,
+            "exe" | "msi" | "msix" | "appx" | "apk" | "dmg" | "deb" => Self::Programs,
+            "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "opus" => Self::Music,
+            "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "csv" => Self::Documents,
+            _ => Self::General,
+        }
+    }
+
+    pub fn dir_from_config(self, cfg: &BarqDownloadConfig) -> PathBuf {
+        let s = match self {
+            Self::Archives => &cfg.dir_archives,
+            Self::Videos => &cfg.dir_videos,
+            Self::Programs => &cfg.dir_programs,
+            Self::Music => &cfg.dir_music,
+            Self::Documents => &cfg.dir_documents,
+            Self::General => &cfg.dir_general,
+        };
+        PathBuf::from(s)
     }
 }
 
@@ -82,27 +144,58 @@ impl TaskKind {
 pub enum TaskStatus {
     Preparing,
     Running,
+    Paused,
     Done,
     Error,
     Cancelled,
 }
 
 #[derive(Clone, Debug)]
+pub struct SegmentState {
+    pub start: u64,
+    pub end: u64, // inclusive
+    pub current: u64,
+}
+
+impl SegmentState {
+    pub fn fraction(&self) -> f32 {
+        let len = self.end.saturating_sub(self.start).saturating_add(1);
+        if len == 0 {
+            return 1.0;
+        }
+        let done = self.current.saturating_sub(self.start).min(len);
+        (done as f32 / len as f32).clamp(0.0, 1.0)
+    }
+
+    pub fn finished(&self) -> bool {
+        self.current > self.end
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct DownloadTask {
     pub id: u64,
     pub url: String,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub cookie: Option<String>,
     pub name: String,
-    pub kind: TaskKind,
-    pub quality: Quality,
+    pub category: Category,
     pub status: TaskStatus,
-    pub progress: f32, // 0.0..=1.0
+    pub resumable: bool,
+    pub segment_count: u8,
+    pub segments: Vec<SegmentState>,
+    pub progress: f32,
     pub done_bytes: u64,
     pub total_bytes: u64,
     pub speed_text: String,
     pub eta_text: String,
     pub status_note: String,
     pub save_dir: PathBuf,
-    pub cancel: Arc<AtomicBool>,
+    pub dest_path: PathBuf,
+    pub part_path: PathBuf,
+    pub stop_flag: Arc<AtomicBool>,
+    pub pause_flag: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]
@@ -116,89 +209,90 @@ pub struct IncomingRequest {
     pub user_agent: Option<String>,
     #[serde(default)]
     pub cookie: Option<String>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub quality: Option<Quality>,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static TASKS: LazyLock<Mutex<Vec<DownloadTask>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 static BRIDGE_STARTED: AtomicBool = AtomicBool::new(false);
 static BRIDGE_ONLINE: AtomicBool = AtomicBool::new(false);
+static POPUP_WINDOWS: LazyLock<Mutex<HashSet<WindowId>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static POPUP_TX: LazyLock<Mutex<Option<futures::channel::mpsc::UnboundedSender<u64>>>> = LazyLock::new(|| Mutex::new(None));
 
 pub fn bridge_online() -> bool {
     BRIDGE_ONLINE.load(Ordering::Relaxed)
+}
+
+pub fn is_popup_window(id: WindowId) -> bool {
+    POPUP_WINDOWS.lock().contains(&id)
 }
 
 pub fn tasks_snapshot() -> Vec<DownloadTask> {
     TASKS.lock().clone()
 }
 
+pub fn task_by_id(id: u64) -> Option<DownloadTask> {
+    TASKS.lock().iter().find(|t| t.id == id).cloned()
+}
+
 pub fn clear_finished() {
-    TASKS.lock().retain(|t| matches!(t.status, TaskStatus::Preparing | TaskStatus::Running));
+    TASKS.lock().retain(|t| matches!(t.status, TaskStatus::Preparing | TaskStatus::Running | TaskStatus::Paused));
+}
+
+pub fn pause_task(id: u64) {
+    let mut g = TASKS.lock();
+    if let Some(t) = g.iter_mut().find(|t| t.id == id) {
+        if matches!(t.status, TaskStatus::Preparing | TaskStatus::Running) {
+            t.pause_flag.store(true, Ordering::Relaxed);
+            t.status = TaskStatus::Paused;
+            t.speed_text.clear();
+            t.eta_text.clear();
+            t.status_note = "متوقف مؤقتاً — اضغط استئناف للمتابعة".into();
+        }
+    }
+}
+
+pub fn resume_task(id: u64) {
+    let mut g = TASKS.lock();
+    let Some(t) = g.iter_mut().find(|t| t.id == id) else { return };
+    if !matches!(t.status, TaskStatus::Paused | TaskStatus::Error) {
+        return;
+    }
+    t.pause_flag.store(false, Ordering::Relaxed);
+    t.stop_flag.store(false, Ordering::Relaxed);
+    t.status = TaskStatus::Running;
+    t.status_note = "جاري استئناف التحميل...".into();
+    drop(g);
+
+    let _ = std::thread::Builder::new()
+        .name(format!("barq-dl-resume-{id}"))
+        .spawn(move || run_download_worker(id));
 }
 
 pub fn cancel_task(id: u64) {
     let mut g = TASKS.lock();
     if let Some(t) = g.iter_mut().find(|t| t.id == id) {
-        t.cancel.store(true, Ordering::Relaxed);
-        if matches!(t.status, TaskStatus::Preparing | TaskStatus::Running) {
+        t.stop_flag.store(true, Ordering::Relaxed);
+        t.pause_flag.store(false, Ordering::Relaxed);
+        if matches!(t.status, TaskStatus::Preparing | TaskStatus::Running | TaskStatus::Paused) {
             t.status = TaskStatus::Cancelled;
-            t.status_note = "تم الإلغاء".to_string();
+            t.speed_text.clear();
+            t.eta_text.clear();
+            t.status_note = "تم إلغاء التحميل".into();
+            let part = t.part_path.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(250));
+                let _ = std::fs::remove_file(part);
+            });
         }
     }
 }
 
-pub fn tools_dir() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("rustyfiles")
-        .join("tools")
-}
-
-pub fn ytdlp_path() -> PathBuf {
-    let local = tools_dir().join("yt-dlp.exe");
-    if local.exists() {
-        return local;
-    }
-    PathBuf::from("yt-dlp.exe")
-}
-
-pub fn ytdlp_available() -> bool {
-    let local = tools_dir().join("yt-dlp.exe");
-    if local.exists() {
-        return true;
-    }
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join("yt-dlp.exe").exists()))
-        .unwrap_or(false)
-}
-
-pub fn aria2_available() -> bool {
-    let local = tools_dir().join("aria2c.exe");
-    if local.exists() {
-        return true;
-    }
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join("aria2c.exe").exists()))
-        .unwrap_or(false)
-}
-
-/// Ready-to-load browser extension directory (prefers installed copy beside the app, falls back to repo).
+/// Ready-to-load browser extension directory.
 pub fn extension_dir() -> Option<PathBuf> {
     if let Some(local) = dirs::data_local_dir() {
         let installed = local.join("rustyfiles").join("barq-download-extension");
         if installed.join("manifest.json").exists() {
             return Some(installed);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let beside = dir.join("barq-download-extension");
-            if beside.join("manifest.json").exists() {
-                return Some(beside);
-            }
         }
     }
     let repo = PathBuf::from(r"E:\rustyfiles-main\rustyfiles-main\browser-extension\barq-download");
@@ -208,75 +302,30 @@ pub fn extension_dir() -> Option<PathBuf> {
     None
 }
 
-/// Detects whether a URL is a video/streaming site that should be handled by yt-dlp.
-pub fn is_video_url(url: &str) -> bool {
-    let low = url.to_ascii_lowercase();
-    const VIDEO_HOSTS: &[&str] = &[
-        "youtube.com/",
-        "youtu.be/",
-        "tiktok.com/",
-        "instagram.com/",
-        "facebook.com/",
-        "fb.watch/",
-        "twitter.com/",
-        "x.com/",
-        "vimeo.com/",
-        "dailymotion.com/",
-        "twitch.tv/",
-        "soundcloud.com/",
-        "reddit.com/",
-        "bilibili.com/",
-    ];
-    if VIDEO_HOSTS.iter().any(|h| low.contains(h)) {
-        return true;
-    }
-    let path_part = low.split('?').next().unwrap_or(&low);
-    path_part.ends_with(".m3u8") || path_part.ends_with(".mpd")
-}
-
-/// Auto-categorize downloaded files just like IDM (الفيديوهات، البرامج، المضغوطات، المستندات، الموسيقى، الصور).
-fn category_subfolder(name: &str, kind: TaskKind) -> PathBuf {
-    let base = dirs::download_dir()
-        .unwrap_or_else(|| PathBuf::from(r"C:\Downloads"))
-        .join("Barq Downloads");
-    match kind {
-        TaskKind::Video => return base.join("الفيديوهات"),
-        TaskKind::Audio => return base.join("الموسيقى"),
-        TaskKind::File => {}
-    }
-    let ext = Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let sub = match ext.as_str() {
-        "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "wmv" | "ts" => "الفيديوهات",
-        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "opus" => "الموسيقى",
-        "exe" | "msi" | "msix" | "appx" | "apk" | "dmg" => "البرامج",
-        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "iso" => "المضغوطات",
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "csv" => "المستندات",
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" => "الصور",
-        _ => "ملفات عامة",
-    };
-    base.join(sub)
-}
-
-fn guess_name_from_url(url: &str, fallback_video: bool) -> String {
-    let clean = url.split('?').next().unwrap_or(url).trim_end_matches('/');
-    if let Some(last) = clean.rsplit('/').next() {
-        if !last.is_empty() && last.len() <= 120 && !last.contains(':') {
-            return sanitize_filename(last);
+/// Percent-decodes URL filenames (e.g. `Setup%20Lite.zip` -> `Setup Lite.zip`).
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
         }
+        out.push(bytes[i]);
+        i += 1;
     }
-    if fallback_video {
-        "فيديو من الإنترنت".to_string()
-    } else {
-        "download.bin".to_string()
-    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn sanitize_filename(s: &str) -> String {
-    let mut out: String = s
+    let decoded = percent_decode(s);
+    let mut out: String = decoded
         .chars()
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
@@ -285,63 +334,98 @@ fn sanitize_filename(s: &str) -> String {
         })
         .collect();
     if out.trim().is_empty() {
-        out = "barq_download".to_string();
+        out = "barq_download.bin".to_string();
     }
     out
 }
 
-/// Enqueues a new download task (file or video) and runs it on a dedicated background thread.
+fn guess_name_from_url(url: &str) -> String {
+    let clean = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+    if let Some(last) = clean.rsplit('/').next() {
+        if !last.is_empty() && last.len() <= 180 && !last.contains(':') {
+            return sanitize_filename(last);
+        }
+    }
+    "barq_download.bin".to_string()
+}
+
+fn unique_dest_path(dir: &Path, name: &str) -> PathBuf {
+    let dest = dir.join(name);
+    if !dest.exists() {
+        return dest;
+    }
+    let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("file").to_string();
+    let ext = dest.extension().and_then(|s| s.to_str()).unwrap_or("").to_string();
+    for n in 1..1000u32 {
+        let cand = if ext.is_empty() {
+            dir.join(format!("{stem} ({n})"))
+        } else {
+            dir.join(format!("{stem} ({n}).{ext}"))
+        };
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    dest
+}
+
 pub fn enqueue(req: IncomingRequest) -> u64 {
+    let cfg = config();
     let url = req.url.trim().to_string();
-    let quality = req.quality.unwrap_or_default();
-    let is_vid = match req.kind.as_deref() {
-        Some("video") => true,
-        Some("file") => false,
-        _ => is_video_url(&url),
-    };
-    let kind = if is_vid {
-        if quality == Quality::Audio { TaskKind::Audio } else { TaskKind::Video }
-    } else {
-        TaskKind::File
-    };
     let name = req
         .filename
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(sanitize_filename)
-        .unwrap_or_else(|| guess_name_from_url(&url, is_vid));
-    let save_dir = category_subfolder(&name, kind);
+        .unwrap_or_else(|| guess_name_from_url(&url));
+    let category = Category::from_filename(&name);
+    let save_dir = category.dir_from_config(&cfg);
     let _ = std::fs::create_dir_all(&save_dir);
+    let dest_path = unique_dest_path(&save_dir, &name);
+    let final_name = dest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&name)
+        .to_string();
+    let part_path = save_dir.join(format!("{final_name}.barqpart"));
 
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let cancel = Arc::new(AtomicBool::new(false));
     let task = DownloadTask {
         id,
-        url: url.clone(),
-        name: name.clone(),
-        kind,
-        quality,
+        url,
+        referer: req.referer,
+        user_agent: req.user_agent,
+        cookie: req.cookie,
+        name: final_name,
+        category,
         status: TaskStatus::Preparing,
+        resumable: false,
+        segment_count: cfg.segments.clamp(1, 32),
+        segments: Vec::new(),
         progress: 0.0,
         done_bytes: 0,
         total_bytes: 0,
         speed_text: String::new(),
         eta_text: String::new(),
-        status_note: "جاري التحضير...".to_string(),
-        save_dir: save_dir.clone(),
-        cancel: cancel.clone(),
+        status_note: "جاري الاتصال بالخادم وفحص إمكانية التقسيم...".into(),
+        save_dir,
+        dest_path,
+        part_path,
+        stop_flag: Arc::new(AtomicBool::new(false)),
+        pause_flag: Arc::new(AtomicBool::new(false)),
     };
     TASKS.lock().insert(0, task);
 
+    // Pop open standalone IDM-style floating window if enabled
+    if cfg.show_popup {
+        if let Some(tx) = POPUP_TX.lock().as_ref() {
+            let _ = tx.unbounded_send(id);
+        }
+    }
+
     let _ = std::thread::Builder::new()
         .name(format!("barq-dl-{id}"))
-        .spawn(move || {
-            if is_vid {
-                run_ytdlp(id, req, quality, save_dir, cancel);
-            } else {
-                run_file_download(id, req, name, save_dir, cancel);
-            }
-        });
+        .spawn(move || run_download_worker(id));
     id
 }
 
@@ -352,450 +436,827 @@ fn update_task(id: u64, f: impl FnOnce(&mut DownloadTask)) {
     }
 }
 
-/// Ensures `yt-dlp.exe` is installed in `%APPDATA%\rustyfiles\tools\yt-dlp.exe`.
-pub fn ensure_ytdlp_async() {
-    if ytdlp_available() {
+fn apply_headers(
+    mut req: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    referer: Option<&str>,
+    user_agent: Option<&str>,
+    cookie: Option<&str>,
+) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+    if let Some(ua) = user_agent.filter(|s| !s.trim().is_empty()) {
+        req = req.header("User-Agent", ua.trim());
+    } else {
+        req = req.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BarqDownload/2.0");
+    }
+    if let Some(rf) = referer.filter(|s| !s.trim().is_empty()) {
+        req = req.header("Referer", rf.trim());
+    }
+    if let Some(ck) = cookie.filter(|s| !s.trim().is_empty()) {
+        req = req.header("Cookie", ck.trim());
+    }
+    req
+}
+
+/// Probes the URL with Range: bytes=0-0 to determine total size & resumability cleanly.
+fn probe_url(url: &str, referer: Option<&str>, ua: Option<&str>, cookie: Option<&str>) -> (u64, bool) {
+    let req = apply_headers(ureq::get(url), referer, ua, cookie).header("Range", "bytes=0-0");
+    if let Ok(resp) = req.call() {
+        let status = resp.status().as_u16();
+        if status == 206 {
+            if let Some(cr) = resp.headers().get("content-range").and_then(|v| v.to_str().ok()) {
+                if let Some(total_str) = cr.rsplit('/').next() {
+                    if let Ok(total) = total_str.trim().parse::<u64>() {
+                        return (total, true);
+                    }
+                }
+            }
+        }
+        let total = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let accept_ranges = resp
+            .headers()
+            .get("accept-ranges")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("bytes"));
+        return (total, accept_ranges && total > 0);
+    }
+    (0, false)
+}
+
+fn run_download_worker(id: u64) {
+    let Some(snap) = task_by_id(id) else { return };
+    if snap.stop_flag.load(Ordering::Relaxed) || snap.pause_flag.load(Ordering::Relaxed) {
         return;
     }
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let cancel = Arc::new(AtomicBool::new(false));
-    let dir = tools_dir();
-    TASKS.lock().insert(
-        0,
-        DownloadTask {
-            id,
-            url: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe".into(),
-            name: "محرك الفيديو yt-dlp.exe".into(),
-            kind: TaskKind::File,
-            quality: Quality::Best,
-            status: TaskStatus::Running,
-            progress: 0.0,
-            done_bytes: 0,
-            total_bytes: 0,
-            speed_text: String::new(),
-            eta_text: String::new(),
-            status_note: "جاري تثبيت محرك الفيديو yt-dlp...".into(),
-            save_dir: dir.clone(),
-            cancel: cancel.clone(),
-        },
-    );
-    let _ = std::thread::Builder::new().name("barq-install-ytdlp".into()).spawn(move || {
-        match download_ytdlp_blocking(id, &cancel) {
-            Ok(_) => update_task(id, |t| {
-                t.status = TaskStatus::Done;
-                t.progress = 1.0;
-                t.status_note = "تم تثبيت محرك الفيديو بنجاح!".into();
-            }),
-            Err(e) => update_task(id, |t| {
-                t.status = TaskStatus::Error;
-                t.status_note = format!("تعذر تثبيت yt-dlp: {e}");
-            }),
+
+    // Initialize segments if this is the first start (not a resume)
+    let mut segments = snap.segments.clone();
+    let mut total = snap.total_bytes;
+    let mut resumable = snap.resumable;
+
+    if segments.is_empty() {
+        let (probed_total, probed_resumable) = probe_url(
+            &snap.url,
+            snap.referer.as_deref(),
+            snap.user_agent.as_deref(),
+            snap.cookie.as_deref(),
+        );
+        total = probed_total;
+        resumable = probed_resumable;
+
+        if resumable && total >= 512 * 1024 && snap.segment_count > 1 {
+            let n = (snap.segment_count as u64).min((total / (256 * 1024)).max(1)).clamp(1, 32);
+            let chunk = total / n;
+            for i in 0..n {
+                let start = i * chunk;
+                let end = if i + 1 == n { total - 1 } else { (i + 1) * chunk - 1 };
+                segments.push(SegmentState { start, end, current: start });
+            }
+        } else if total > 0 {
+            segments.push(SegmentState { start: 0, end: total - 1, current: 0 });
         }
-    });
-}
 
-fn download_ytdlp_blocking(task_id: u64, cancel: &AtomicBool) -> Result<PathBuf, String> {
-    let dir = tools_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join("yt-dlp.exe");
-    let tmp = dir.join("yt-dlp.exe.part");
-    let url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-    stream_http_to_file(task_id, url, &tmp, None, None, None, cancel)?;
-    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
-    Ok(dest)
-}
+        // Pre-allocate or open the .barqpart file
+        if let Ok(f) = OpenOptions::new().create(true).write(true).open(&snap.part_path) {
+            if total > 0 {
+                let _ = f.set_len(total);
+            }
+        }
 
-fn run_ytdlp(id: u64, req: IncomingRequest, quality: Quality, save_dir: PathBuf, cancel: Arc<AtomicBool>) {
-    let exe = if ytdlp_available() {
-        ytdlp_path()
+        update_task(id, |t| {
+            t.total_bytes = total;
+            t.resumable = resumable;
+            t.segments = segments.clone();
+            t.status = TaskStatus::Running;
+            t.status_note = if segments.len() > 1 {
+                format!("تحميل سريع متعدد الأجزاء ({} اتصال)...", segments.len())
+            } else {
+                "جاري التحميل...".into()
+            };
+        });
     } else {
         update_task(id, |t| {
             t.status = TaskStatus::Running;
-            t.status_note = "جاري تثبيت محرك الفيديو yt-dlp لأول مرة...".into();
+            t.status_note = format!("جاري استئناف التحميل ({} جزء)...", t.segments.len().max(1));
         });
-        match download_ytdlp_blocking(id, &cancel) {
-            Ok(p) => p,
-            Err(e) => {
-                update_task(id, |t| {
-                    t.status = TaskStatus::Error;
-                    t.status_note = format!("تعذر تثبيت yt-dlp: {e}");
-                });
-                return;
-            }
-        }
-    };
+    }
 
-    if cancel.load(Ordering::Relaxed) {
+    if !resumable || segments.len() <= 1 {
+        run_single_stream(id);
         return;
     }
 
-    update_task(id, |t| {
-        t.status = TaskStatus::Running;
-        t.progress = 0.0;
-        t.status_note = "جاري تحليل الفيديو وبدء التحميل...".into();
-    });
-
-    let out_tmpl = save_dir.join("%(title).120B [%(id)s].%(ext)s");
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.arg("--newline")
-        .arg("--no-playlist")
-        .arg("--no-warnings")
-        .arg("--progress-template")
-        .arg("download:BARQ|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._total_bytes_estimate_str)s|%(progress._eta_str)s")
-        .arg("-f")
-        .arg(quality.ytdlp_format())
-        .arg("-o")
-        .arg(&out_tmpl);
-    if let Some(ref ua) = req.user_agent {
-        if !ua.trim().is_empty() {
-            cmd.arg("--user-agent").arg(ua.trim());
-        }
-    }
-    if let Some(ref rf) = req.referer {
-        if !rf.trim().is_empty() {
-            cmd.arg("--referer").arg(rf.trim());
-        }
-    }
-    cmd.arg(&req.url)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
+    // Multi-segment parallel download!
+    let shared_file = match OpenOptions::new().create(true).write(true).open(&snap.part_path) {
+        Ok(f) => Arc::new(f),
         Err(e) => {
             update_task(id, |t| {
                 t.status = TaskStatus::Error;
-                t.status_note = format!("تعذر تشغيل yt-dlp: {e}");
+                t.status_note = format!("تعذر فتح ملف الحفظ: {e}");
             });
             return;
         }
     };
 
-    if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
+    let seg_states: Vec<Arc<AtomicU64>> = segments.iter().map(|s| Arc::new(AtomicU64::new(s.current))).collect();
+    let initial_done: u64 = segments.iter().map(|s| s.current.saturating_sub(s.start)).sum();
+    let total_done = Arc::new(AtomicU64::new(initial_done));
+    let failed_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let active_workers = Arc::new(AtomicU64::new(0));
+
+    let mut handles = Vec::new();
+    for (idx, seg) in segments.iter().enumerate() {
+        if seg.finished() {
+            continue;
+        }
+        let seg_start = seg.start;
+        let seg_end = seg.end;
+        let seg_cur = seg_states[idx].clone();
+        let file = shared_file.clone();
+        let url = snap.url.clone();
+        let referer = snap.referer.clone();
+        let ua = snap.user_agent.clone();
+        let cookie = snap.cookie.clone();
+        let stop = snap.stop_flag.clone();
+        let pause = snap.pause_flag.clone();
+        let done_ctr = total_done.clone();
+        let err_slot = failed_err.clone();
+        let workers = active_workers.clone();
+
+        workers.fetch_add(1, Ordering::Relaxed);
+        let h = std::thread::spawn(move || {
+            let _guard = scopeguard_dec(workers);
+            let cur = seg_cur.load(Ordering::Relaxed);
+            if cur > seg_end {
                 return;
             }
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("BARQ|") {
-                let parts: Vec<&str> = rest.split('|').collect();
-                if parts.len() >= 4 {
-                    let pct = parts[0].trim().trim_end_matches('%').parse::<f32>().unwrap_or(0.0) / 100.0;
-                    let spd = parts[1].trim().to_string();
-                    let eta = parts[3].trim().to_string();
-                    update_task(id, |t| {
-                        t.progress = pct.clamp(0.0, 1.0);
-                        t.speed_text = if spd == "N/A" { String::new() } else { spd };
-                        t.eta_text = if eta == "N/A" { String::new() } else { eta };
-                        t.status_note = format!("جاري التحميل... {}%", (t.progress * 100.0).round() as u32);
-                    });
+            let range_hdr = format!("bytes={cur}-{seg_end}");
+            let req = apply_headers(ureq::get(&url), referer.as_deref(), ua.as_deref(), cookie.as_deref())
+                .header("Range", &range_hdr);
+            let resp = match req.call() {
+                Ok(r) => r,
+                Err(e) => {
+                    let mut g = err_slot.lock();
+                    if g.is_none() {
+                        *g = Some(format!("انقطع أحد الاتصالات: {e}"));
+                    }
+                    return;
                 }
-            } else if let Some(dest) = trimmed.strip_prefix("[download] Destination:") {
-                if let Some(fname) = Path::new(dest.trim()).file_name().and_then(|n| n.to_str()) {
-                    let fname = fname.to_string();
-                    update_task(id, |t| t.name = fname);
+            };
+            let mut reader = resp.into_body().into_reader();
+            let mut buf = [0u8; 65536];
+            let mut pos = cur;
+            while pos <= seg_end {
+                if stop.load(Ordering::Relaxed) || pause.load(Ordering::Relaxed) {
+                    return;
                 }
-            } else if let Some(merged) = trimmed.strip_prefix("[Merger] Merging formats into \"") {
-                let clean = merged.trim_end_matches('"');
-                if let Some(fname) = Path::new(clean).file_name().and_then(|n| n.to_str()) {
-                    let fname = fname.to_string();
-                    update_task(id, |t| {
-                        t.name = fname;
-                        t.status_note = "جاري دمج الصوت والفيديو...".into();
-                    });
+                let want = ((seg_end - pos + 1) as usize).min(buf.len());
+                match reader.read(&mut buf[..want]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::fs::FileExt;
+                            if let Err(e) = file.seek_write(&buf[..n], pos) {
+                                let mut g = err_slot.lock();
+                                if g.is_none() {
+                                    *g = Some(format!("خطأ في الكتابة للقرص: {e}"));
+                                }
+                                return;
+                            }
+                        }
+                        pos += n as u64;
+                        seg_cur.store(pos, Ordering::Relaxed);
+                        done_ctr.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        let mut g = err_slot.lock();
+                        if g.is_none() {
+                            *g = Some(format!("انقطع الاتصال: {e}"));
+                        }
+                        return;
+                    }
                 }
             }
-        }
+            let _ = seg_start;
+        });
+        handles.push(h);
     }
 
-    match child.wait() {
-        Ok(st) if st.success() => {
-            update_task(id, |t| {
-                t.status = TaskStatus::Done;
-                t.progress = 1.0;
-                t.speed_text.clear();
-                t.eta_text.clear();
-                t.status_note = "اكتمل التحميل بنجاح".into();
-            });
-        }
-        Ok(_) => {
-            if !cancel.load(Ordering::Relaxed) {
-                let mut err = String::new();
-                if let Some(mut se) = child.stderr.take() {
-                    let _ = se.read_to_string(&mut err);
+    // Live UI progress updater while workers run
+    let started = Instant::now();
+    while active_workers.load(Ordering::Relaxed) > 0 {
+        std::thread::sleep(Duration::from_millis(160));
+        let now_done = total_done.load(Ordering::Relaxed);
+        let session_bytes = now_done.saturating_sub(initial_done);
+        let elapsed = started.elapsed().as_secs_f64().max(0.1);
+        let bps = session_bytes as f64 / elapsed;
+        let prog = if total > 0 { (now_done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let spd = crate::transfer_view::speed_text(bps);
+        let eta = if total > now_done && bps > 1.0 {
+            let rem = ((total - now_done) as f64 / bps) as u64;
+            if rem >= 3600 {
+                format!("{}h {}m", rem / 3600, (rem % 3600) / 60)
+            } else if rem >= 60 {
+                format!("{}m {}s", rem / 60, rem % 60)
+            } else {
+                format!("{rem}s")
+            }
+        } else {
+            String::new()
+        };
+        let active_n = active_workers.load(Ordering::Relaxed);
+        update_task(id, |t| {
+            for (i, seg) in t.segments.iter_mut().enumerate() {
+                if let Some(a) = seg_states.get(i) {
+                    seg.current = a.load(Ordering::Relaxed);
                 }
-                let short = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("فشل تحميل الفيديو").to_string();
-                update_task(id, |t| {
-                    t.status = TaskStatus::Error;
-                    t.status_note = short;
-                });
+            }
+            t.done_bytes = now_done;
+            t.progress = prog;
+            if t.status == TaskStatus::Running {
+                t.speed_text = spd;
+                t.eta_text = eta;
+                t.status_note = format!("جاري التحميل ({active_n} أجزاء نشطة) · {}%", (prog * 100.0).round() as u32);
+            }
+        });
+    }
+
+    for h in handles {
+        let _ = h.join();
+    }
+    let _ = shared_file.sync_data();
+    drop(shared_file);
+
+    // Save final segment offsets
+    let all_done = seg_states.iter().enumerate().all(|(i, a)| a.load(Ordering::Relaxed) > segments[i].end);
+    update_task(id, |t| {
+        for (i, seg) in t.segments.iter_mut().enumerate() {
+            if let Some(a) = seg_states.get(i) {
+                seg.current = a.load(Ordering::Relaxed);
             }
         }
+        t.done_bytes = total_done.load(Ordering::Relaxed);
+    });
+
+    if snap.stop_flag.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(&snap.part_path);
+        return;
+    }
+    if snap.pause_flag.load(Ordering::Relaxed) {
+        update_task(id, |t| {
+            t.status = TaskStatus::Paused;
+            t.speed_text.clear();
+            t.eta_text.clear();
+            t.status_note = "متوقف مؤقتاً — يمكنك الاستئناف من نفس النقطة".into();
+        });
+        return;
+    }
+    if let Some(err) = failed_err.lock().take() {
+        update_task(id, |t| {
+            t.status = TaskStatus::Error;
+            t.speed_text.clear();
+            t.eta_text.clear();
+            t.status_note = format!("{err} (اضغط استئناف للمتابعة)");
+        });
+        return;
+    }
+    if all_done {
+        let _ = std::fs::rename(&snap.part_path, &snap.dest_path);
+        update_task(id, |t| {
+            t.status = TaskStatus::Done;
+            t.progress = 1.0;
+            t.done_bytes = total;
+            t.speed_text.clear();
+            t.eta_text.clear();
+            t.status_note = "اكتمل التحميل بنجاح".into();
+        });
+    }
+}
+
+struct DecGuard(Arc<AtomicU64>);
+impl Drop for DecGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+fn scopeguard_dec(a: Arc<AtomicU64>) -> DecGuard {
+    DecGuard(a)
+}
+
+fn run_single_stream(id: u64) {
+    let Some(snap) = task_by_id(id) else { return };
+    let start_offset = if snap.resumable && snap.part_path.exists() {
+        snap.done_bytes
+    } else {
+        0
+    };
+    let mut req = apply_headers(
+        ureq::get(&snap.url),
+        snap.referer.as_deref(),
+        snap.user_agent.as_deref(),
+        snap.cookie.as_deref(),
+    );
+    if start_offset > 0 {
+        req = req.header("Range", &format!("bytes={start_offset}-"));
+    }
+    let resp = match req.call() {
+        Ok(r) => r,
         Err(e) => {
             update_task(id, |t| {
                 t.status = TaskStatus::Error;
-                t.status_note = format!("خطأ: {e}");
+                t.status_note = format!("فشل الاتصال: {e}");
             });
+            return;
         }
-    }
-}
-
-fn run_file_download(id: u64, req: IncomingRequest, name: String, save_dir: PathBuf, cancel: Arc<AtomicBool>) {
-    // 1. If aria2c is available, use 16-connection accelerated aria2c!
-    if aria2_available() {
-        let exe = if tools_dir().join("aria2c.exe").exists() {
-            tools_dir().join("aria2c.exe")
-        } else {
-            PathBuf::from("aria2c.exe")
-        };
-        update_task(id, |t| {
-            t.status = TaskStatus::Running;
-            t.status_note = "جاري التحميل السريع (16 اتصال — aria2)...".into();
-        });
-        let mut cmd = std::process::Command::new(&exe);
-        cmd.arg("-x")
-            .arg("16")
-            .arg("-s")
-            .arg("16")
-            .arg("-k")
-            .arg("1M")
-            .arg("--auto-file-renaming=true")
-            .arg("-d")
-            .arg(&save_dir)
-            .arg("-o")
-            .arg(&name);
-        if let Some(ref rf) = req.referer {
-            if !rf.trim().is_empty() {
-                cmd.arg(format!("--referer={}", rf.trim()));
-            }
-        }
-        if let Some(ref ua) = req.user_agent {
-            if !ua.trim().is_empty() {
-                cmd.arg(format!("--user-agent={}", ua.trim()));
-            }
-        }
-        if let Some(ref ck) = req.cookie {
-            if !ck.trim().is_empty() {
-                cmd.arg(format!("--header=Cookie: {}", ck.trim()));
-            }
-        }
-        cmd.arg(&req.url)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        if let Ok(mut child) = cmd.spawn() {
-            if let Some(stdout) = child.stdout.take() {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    if cancel.load(Ordering::Relaxed) {
-                        let _ = child.kill();
-                        return;
-                    }
-                    // Parse aria2 progress lines like: [#1 12MiB/50MiB(24%) CN:16 DL:8.5MiB ETA:4s]
-                    if let Some(pct_end) = line.find("%)") {
-                        if let Some(pct_start) = line[..pct_end].rfind('(') {
-                            if let Ok(pct) = line[pct_start + 1..pct_end].trim().parse::<f32>() {
-                                let spd = line
-                                    .split("DL:")
-                                    .nth(1)
-                                    .and_then(|s| s.split_whitespace().next())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let eta = line
-                                    .split("ETA:")
-                                    .nth(1)
-                                    .and_then(|s| s.split(']').next())
-                                    .unwrap_or("")
-                                    .trim()
-                                    .to_string();
-                                update_task(id, |t| {
-                                    t.progress = (pct / 100.0).clamp(0.0, 1.0);
-                                    t.speed_text = spd;
-                                    t.eta_text = eta;
-                                    t.status_note = format!("تحميل سريع (aria2)... {}%", pct.round() as u32);
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            if let Ok(st) = child.wait() {
-                if st.success() {
-                    update_task(id, |t| {
-                        t.status = TaskStatus::Done;
-                        t.progress = 1.0;
-                        t.speed_text.clear();
-                        t.eta_text.clear();
-                        t.status_note = "اكتمل التحميل بنجاح (aria2)".into();
-                    });
-                    return;
-                }
-            }
-        }
-    }
-
-    // 2. Native Rust streaming HTTP downloader (always works out of the box!)
-    let mut dest = save_dir.join(&name);
-    if dest.exists() {
-        let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("file").to_string();
-        let ext = dest.extension().and_then(|s| s.to_str()).unwrap_or("").to_string();
-        for n in 1..1000u32 {
-            let candidate = if ext.is_empty() {
-                save_dir.join(format!("{stem} ({n})"))
-            } else {
-                save_dir.join(format!("{stem} ({n}).{ext}"))
-            };
-            if !candidate.exists() {
-                dest = candidate;
-                break;
-            }
-        }
-    }
-    let tmp = dest.with_extension(format!(
-        "{}.barqpart",
-        dest.extension().and_then(|s| s.to_str()).unwrap_or("dl")
-    ));
-
-    update_task(id, |t| {
-        t.status = TaskStatus::Running;
-        t.status_note = "جاري الاتصال والتحميل...".into();
-    });
-
-    match stream_http_to_file(
-        id,
-        &req.url,
-        &tmp,
-        req.referer.as_deref(),
-        req.user_agent.as_deref(),
-        req.cookie.as_deref(),
-        &cancel,
-    ) {
-        Ok(_) => {
-            if !cancel.load(Ordering::Relaxed) {
-                let _ = std::fs::rename(&tmp, &dest);
-                update_task(id, |t| {
-                    t.status = TaskStatus::Done;
-                    t.progress = 1.0;
-                    t.speed_text.clear();
-                    t.eta_text.clear();
-                    t.status_note = "اكتمل التحميل بنجاح".into();
-                });
-            } else {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            if !cancel.load(Ordering::Relaxed) {
-                update_task(id, |t| {
-                    t.status = TaskStatus::Error;
-                    t.status_note = e;
-                });
-            }
-        }
-    }
-}
-
-fn stream_http_to_file(
-    task_id: u64,
-    url: &str,
-    dest: &Path,
-    referer: Option<&str>,
-    user_agent: Option<&str>,
-    cookie: Option<&str>,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    let mut builder = ureq::get(url);
-    if let Some(ua) = user_agent.filter(|s| !s.trim().is_empty()) {
-        builder = builder.header("User-Agent", ua.trim());
+    };
+    let total = if snap.total_bytes > 0 {
+        snap.total_bytes
     } else {
-        builder = builder.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BarqDownload/1.0");
-    }
-    if let Some(rf) = referer.filter(|s| !s.trim().is_empty()) {
-        builder = builder.header("Referer", rf.trim());
-    }
-    if let Some(ck) = cookie.filter(|s| !s.trim().is_empty()) {
-        builder = builder.header("Cookie", ck.trim());
-    }
-    let resp = builder.call().map_err(|e| format!("فشل الاتصال: {e}"))?;
-    let total = resp
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-
-    let mut file = std::fs::File::create(dest).map_err(|e| format!("تعذر إنشاء الملف: {e}"))?;
+        resp.headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .map(|cl| cl + start_offset)
+            .unwrap_or(0)
+    };
+    let mut file = match OpenOptions::new().create(true).write(true).append(start_offset > 0).truncate(start_offset == 0).open(&snap.part_path) {
+        Ok(f) => f,
+        Err(e) => {
+            update_task(id, |t| {
+                t.status = TaskStatus::Error;
+                t.status_note = format!("تعذر فتح الملف: {e}");
+            });
+            return;
+        }
+    };
     let mut reader = resp.into_body().into_reader();
     let mut buf = [0u8; 65536];
-    let mut done: u64 = 0;
+    let mut done = start_offset;
     let started = Instant::now();
     let mut last_ui = Instant::now();
 
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("تم الإلغاء".into());
+        if snap.stop_flag.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = std::fs::remove_file(&snap.part_path);
+            return;
         }
-        let n = reader.read(&mut buf).map_err(|e| format!("انقطع الاتصال: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n]).map_err(|e| format!("فشل الكتابة للقرص: {e}"))?;
-        done += n as u64;
-
-        if last_ui.elapsed() >= Duration::from_millis(160) {
-            last_ui = Instant::now();
-            let elapsed = started.elapsed().as_secs_f64().max(0.05);
-            let bps = done as f64 / elapsed;
-            let prog = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
-            let spd = crate::transfer_view::speed_text(bps);
-            let eta = if total > done && bps > 1.0 {
-                let rem = ((total - done) as f64 / bps) as u64;
-                if rem >= 60 { format!("{}m {}s", rem / 60, rem % 60) } else { format!("{rem}s") }
-            } else {
-                String::new()
-            };
-            update_task(task_id, |t| {
+        if snap.pause_flag.load(Ordering::Relaxed) {
+            let _ = file.flush();
+            update_task(id, |t| {
                 t.done_bytes = done;
-                t.total_bytes = total;
-                t.progress = prog;
-                t.speed_text = spd;
-                t.eta_text = eta;
-                t.status_note = if total > 0 {
-                    format!("جاري التحميل... {}%", (prog * 100.0).round() as u32)
-                } else {
-                    format!("جاري التحميل... {}", rf_core::format::size(done))
-                };
+                t.status = TaskStatus::Paused;
+                t.speed_text.clear();
+                t.eta_text.clear();
+                t.status_note = "متوقف مؤقتاً — اضغط استئناف للمتابعة".into();
             });
+            return;
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(e) = file.write_all(&buf[..n]) {
+                    update_task(id, |t| {
+                        t.status = TaskStatus::Error;
+                        t.status_note = format!("خطأ في الكتابة: {e}");
+                    });
+                    return;
+                }
+                done += n as u64;
+                if last_ui.elapsed() >= Duration::from_millis(160) {
+                    last_ui = Instant::now();
+                    let elapsed = started.elapsed().as_secs_f64().max(0.05);
+                    let bps = done.saturating_sub(start_offset) as f64 / elapsed;
+                    let prog = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+                    let spd = crate::transfer_view::speed_text(bps);
+                    let eta = if total > done && bps > 1.0 {
+                        let rem = ((total - done) as f64 / bps) as u64;
+                        if rem >= 60 { format!("{}m {}s", rem / 60, rem % 60) } else { format!("{rem}s") }
+                    } else {
+                        String::new()
+                    };
+                    update_task(id, |t| {
+                        t.done_bytes = done;
+                        t.total_bytes = total;
+                        t.progress = prog;
+                        if let Some(seg) = t.segments.first_mut() {
+                            seg.current = done;
+                        }
+                        t.speed_text = spd;
+                        t.eta_text = eta;
+                        t.status_note = if total > 0 {
+                            format!("جاري التحميل... {}%", (prog * 100.0).round() as u32)
+                        } else {
+                            format!("جاري التحميل... {}", rf_core::format::size(done))
+                        };
+                    });
+                }
+            }
+            Err(e) => {
+                update_task(id, |t| {
+                    t.done_bytes = done;
+                    t.status = TaskStatus::Error;
+                    t.status_note = format!("انقطع الاتصال: {e}");
+                });
+                return;
+            }
         }
     }
     let _ = file.flush();
-    update_task(task_id, |t| {
+    drop(file);
+    let _ = std::fs::rename(&snap.part_path, &snap.dest_path);
+    update_task(id, |t| {
+        t.status = TaskStatus::Done;
+        t.progress = 1.0;
         t.done_bytes = done;
         if t.total_bytes == 0 {
             t.total_bytes = done;
         }
+        t.speed_text.clear();
+        t.eta_text.clear();
+        t.status_note = "اكتمل التحميل بنجاح".into();
     });
-    Ok(())
 }
 
-/// Starts the loopback-only HTTP bridge on 127.0.0.1:16899 (0% CPU when idle).
+// ============================================================================
+// Standalone IDM-Style Floating Download Popup Window
+// ============================================================================
+
+pub fn start_popup_listener(cx: &mut App) {
+    use futures::StreamExt as _;
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<u64>();
+    *POPUP_TX.lock() = Some(tx);
+    cx.spawn(async move |cx| {
+        while let Some(task_id) = rx.next().await {
+            let _ = cx.update(|cx| open_popup(task_id, cx));
+        }
+    })
+    .detach();
+}
+
+pub fn open_popup(task_id: u64, cx: &mut App) {
+    let bounds = WindowBounds::centered(None, size(px(540.), px(325.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(size(px(460.), px(290.))),
+        window_background: crate::theme::cleartype_material(WindowBackgroundAppearance::MicaBackdrop),
+        ..gpui_kit::component::TitleBar::window_options()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        window.set_window_title("برق داونلود — Barq Download");
+        let wid = window.window_handle().window_id();
+        POPUP_WINDOWS.lock().insert(wid);
+        cx.new(|cx| DownloadPopupView::new(task_id, wid, cx))
+    });
+    cx.spawn(async move |_| {
+        let _ = opened.await;
+    })
+    .detach();
+}
+
+struct DownloadPopupView {
+    task_id: u64,
+    wid: WindowId,
+    _poll: Task<()>,
+}
+
+impl DownloadPopupView {
+    fn new(task_id: u64, wid: WindowId, cx: &mut Context<Self>) -> Self {
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let keep = this.update(cx, |_, cx| {
+                    cx.notify();
+                    true
+                });
+                if keep.is_err() {
+                    break;
+                }
+            }
+        });
+        Self { task_id, wid, _poll: poll }
+    }
+}
+
+impl Drop for DownloadPopupView {
+    fn drop(&mut self) {
+        POPUP_WINDOWS.lock().remove(&self.wid);
+    }
+}
+
+impl Render for DownloadPopupView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::for_window(window);
+        let Some(t) = task_by_id(self.task_id) else {
+            return div().size_full().bg(p.content_bg).into_any_element();
+        };
+        let id = t.id;
+        let running = matches!(t.status, TaskStatus::Preparing | TaskStatus::Running);
+        let paused = t.status == TaskStatus::Paused;
+        let error = t.status == TaskStatus::Error;
+        let done = t.status == TaskStatus::Done;
+        let bar_color: Hsla = match t.status {
+            TaskStatus::Done => rgb(0x10B981).into(),
+            TaskStatus::Paused => rgb(0xF59E0B).into(),
+            TaskStatus::Error => p.danger,
+            TaskStatus::Cancelled => p.text_tertiary,
+            _ => p.accent,
+        };
+        let pct = (t.progress * 100.0).round() as u32;
+        let save_dir = t.save_dir.clone();
+        let dest_path = t.dest_path.clone();
+
+        // IDM-style multi-segment visual bar
+        let mut seg_strip = h_flex().w_full().h(px(10.)).gap(px(2.)).items_center();
+        if t.segments.len() > 1 {
+            for seg in &t.segments {
+                let f = seg.fraction();
+                seg_strip = seg_strip.child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .rounded(px(2.))
+                        .bg(p.pressed)
+                        .overflow_hidden()
+                        .child(div().h_full().bg(bar_color).w(relative(f))),
+                );
+            }
+        } else {
+            seg_strip = seg_strip.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded_full()
+                    .bg(p.pressed)
+                    .overflow_hidden()
+                    .child(div().h_full().rounded_full().bg(bar_color).w(relative(t.progress.clamp(0.0, 1.0)))),
+            );
+        }
+
+        let stat_row = |label: &'static str, val: String, accent: Option<Hsla>| {
+            h_flex()
+                .w_full()
+                .justify_between()
+                .text_xs()
+                .child(div().text_color(accent.unwrap_or(p.text)).font_weight(FontWeight::MEDIUM).child(val))
+                .child(div().text_color(p.text_secondary).child(label))
+        };
+
+        v_flex()
+            .size_full()
+            .bg(p.content_bg)
+            .text_color(p.text)
+            .child(
+                gpui_kit::component::TitleBar::new()
+                    .h(theme::TITLEBAR_H)
+                    .bg(p.titlebar_bg)
+                    .border_color(transparent_black())
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child(Icon::new(L::ArrowDownToLine).size(px(13.)).text_color(p.accent))
+                            .child(format!("برق داونلود — {pct}%")),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .px_5()
+                    .py_3()
+                    .gap_3()
+                    // Filename + category badge
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(5.))
+                                    .bg(bar_color.opacity(0.16))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(bar_color)
+                                    .child(t.category.label_ar()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_right()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(t.name.clone()),
+                            ),
+                    )
+                    // IDM-style stats card
+                    .child(
+                        v_flex()
+                            .p_3()
+                            .gap_1p5()
+                            .rounded(theme::RADIUS)
+                            .bg(p.tile_bg)
+                            .border_1()
+                            .border_color(p.border)
+                            .child(stat_row("الحالة:", t.status_note.clone(), Some(bar_color)))
+                            .child(stat_row(
+                                "حجم الملف:",
+                                if t.total_bytes > 0 {
+                                    format!("{} / {}", rf_core::format::size(t.done_bytes), rf_core::format::size(t.total_bytes))
+                                } else {
+                                    rf_core::format::size(t.done_bytes)
+                                },
+                                None,
+                            ))
+                            .child(stat_row(
+                                "سرعة التحميل:",
+                                if t.speed_text.is_empty() { "—".into() } else { t.speed_text.clone() },
+                                Some(p.accent),
+                            ))
+                            .child(stat_row(
+                                "الوقت المتبقي:",
+                                if t.eta_text.is_empty() { "—".into() } else { t.eta_text.clone() },
+                                None,
+                            ))
+                            .child(stat_row(
+                                "إمكانية الاستئناف:",
+                                if t.resumable {
+                                    format!("نعم ({} أجزاء)", t.segments.len().max(1))
+                                } else {
+                                    "غير مدعومة من الخادم".into()
+                                },
+                                None,
+                            )),
+                    )
+                    // Overall + segmented progress
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .text_xs()
+                                    .text_color(p.text_secondary)
+                                    .child(format!("{pct}%"))
+                                    .child(if t.segments.len() > 1 { "تقدم الأجزاء المتوازية" } else { "التقدم الإجمالي" }),
+                            )
+                            .child(seg_strip),
+                    )
+                    // Bottom IDM action buttons
+                    .child(
+                        h_flex()
+                            .pt_1()
+                            .gap_2()
+                            .items_center()
+                            .justify_end()
+                            .when(running, |d| {
+                                d.child(
+                                    h_flex()
+                                        .id("pop-pause")
+                                        .px_3()
+                                        .py_1p5()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .rounded(theme::RADIUS_SM)
+                                        .bg(rgb(0xF59E0B).opacity(0.16))
+                                        .border_1()
+                                        .border_color(rgb(0xF59E0B).opacity(0.4))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0xFBBF24))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(0xF59E0B).opacity(0.28)))
+                                        .child(Icon::new(L::Pause).size(px(13.)))
+                                        .child("إيقاف مؤقت")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            pause_task(id);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(paused || error, |d| {
+                                d.child(
+                                    h_flex()
+                                        .id("pop-resume")
+                                        .px_3()
+                                        .py_1p5()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .rounded(theme::RADIUS_SM)
+                                        .bg(p.accent.opacity(0.20))
+                                        .border_1()
+                                        .border_color(p.accent.opacity(0.5))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.accent)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.accent.opacity(0.32)))
+                                        .child(Icon::new(L::Play).size(px(13.)))
+                                        .child("استئناف")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            resume_task(id);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(done, |d| {
+                                let open_file = dest_path.clone();
+                                d.child(
+                                    h_flex()
+                                        .id("pop-open-file")
+                                        .px_3()
+                                        .py_1p5()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .rounded(theme::RADIUS_SM)
+                                        .bg(rgb(0x10B981).opacity(0.20))
+                                        .border_1()
+                                        .border_color(rgb(0x10B981).opacity(0.45))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0x34D399))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(0x10B981).opacity(0.32)))
+                                        .child(Icon::new(L::ExternalLink).size(px(13.)))
+                                        .child("فتح الملف")
+                                        .on_click(move |_, _, _| {
+                                            let f = open_file.clone();
+                                            std::thread::spawn(move || {
+                                                let _ = rf_win::shell::open(&f);
+                                            });
+                                        }),
+                                )
+                            })
+                            .child(
+                                h_flex()
+                                    .id("pop-folder")
+                                    .px_3()
+                                    .py_1p5()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .rounded(theme::RADIUS_SM)
+                                    .bg(p.hover)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .text_xs()
+                                    .text_color(p.text)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.pressed))
+                                    .child(Icon::new(L::FolderOpen).size(px(13.)))
+                                    .child("فتح المجلد")
+                                    .on_click(move |_, _, _| {
+                                        let d = save_dir.clone();
+                                        std::thread::spawn(move || {
+                                            let _ = rf_win::shell::open(&d);
+                                        });
+                                    }),
+                            )
+                            .when(running || paused, |d| {
+                                d.child(
+                                    h_flex()
+                                        .id("pop-cancel")
+                                        .px_3()
+                                        .py_1p5()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .rounded(theme::RADIUS_SM)
+                                        .bg(p.hover)
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .text_xs()
+                                        .text_color(p.danger)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.pressed))
+                                        .child(Icon::new(L::X).size(px(13.)))
+                                        .child("إلغاء")
+                                        .on_click(cx.listener(move |_, _, window, _| {
+                                            cancel_task(id);
+                                            window.remove_window();
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+// ============================================================================
+// Zero-CPU Loopback HTTP Bridge (127.0.0.1:16899)
+// ============================================================================
+
 pub fn start_bridge() {
     if BRIDGE_STARTED.swap(true, Ordering::AcqRel) {
         return;
@@ -837,9 +1298,7 @@ fn handle_http(mut stream: TcpStream) {
         let body = serde_json::json!({
             "ok": true,
             "app": "Barq Files",
-            "version": "1.0",
-            "ytdlp": ytdlp_available(),
-            "aria2": aria2_available(),
+            "version": "2.0",
             "active": active,
         })
         .to_string();

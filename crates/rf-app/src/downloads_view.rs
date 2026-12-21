@@ -179,8 +179,8 @@ pub struct DownloadsView {
     there: Vec<bool>,
     free: Option<u64>,
     history_gen: u64,
-    /// Selected video/audio quality for Barq Download (yt-dlp).
-    barq_quality: crate::barq_download::Quality,
+    /// Whether the IDM-style download options panel is expanded.
+    options_open: bool,
     /// Last seen count/progress hash of Barq Download tasks so the UI stays live.
     barq_sig: (usize, u64),
     /// In a window of its own (no "open in window" button then).
@@ -257,7 +257,7 @@ impl DownloadsView {
             there: Vec::new(),
             free: None,
             history_gen: 0,
-            barq_quality: crate::barq_download::Quality::Best,
+            options_open: false,
             barq_sig: (0, 0),
             windowed,
             _watch: watch,
@@ -410,13 +410,18 @@ impl Render for DownloadsView {
         let me = cx.entity().downgrade();
         let mut list = v_flex().id("dl-list").flex_1().min_h_0().overflow_y_scroll().px_3().pb_4();
 
-        // --- Barq Download (yt-dlp + aria2 + Browser Extension) live tasks
+        // --- Barq Download IDM-style Options Panel (collapsible)
         let rtl = crate::i18n::is_rtl();
+        if self.options_open {
+            list = list.child(render_idm_options(&p, cx));
+        }
+
+        // --- Barq Download (Multi-Segment + Pause/Resume + Browser Extension) live tasks
         let barq_tasks = crate::barq_download::tasks_snapshot();
         if !barq_tasks.is_empty() {
             let has_done = barq_tasks
                 .iter()
-                .any(|t| !matches!(t.status, crate::barq_download::TaskStatus::Preparing | crate::barq_download::TaskStatus::Running));
+                .any(|t| !matches!(t.status, crate::barq_download::TaskStatus::Preparing | crate::barq_download::TaskStatus::Running | crate::barq_download::TaskStatus::Paused));
             let clear_barq = has_done.then(|| {
                 div()
                     .id("barq-dl-clear")
@@ -435,7 +440,7 @@ impl Render for DownloadsView {
                     .into_any_element()
             });
             list = list.child(section_title(
-                if rtl { "تحميلات برق داونلود (ملفات وفيديو)" } else { "Barq Download (Files & Video)" },
+                if rtl { "تحميلات برق داونلود" } else { "Barq Downloads" },
                 Some(barq_tasks.len().to_string()),
                 Some((None, clear_barq)),
                 &p,
@@ -452,9 +457,9 @@ impl Render for DownloadsView {
         list = list.child(section_title(t!("İndiriliyor"), Some(live.len().to_string()), None, &p));
         if live.is_empty() && barq_tasks.is_empty() {
             let line = if rtl {
-                "جاهز للتحميل — اضغط «تحميل رابط أو فيديو» بالأعلى أو استخدم إضافة المتصفح لالتقاط الملفات والفيديوهات تلقائياً."
+                "جاهز للتحميل — اضغط «+ تحميل رابط جديد» أو حمّل أي ملف من المتصفح ليفتح تلقائياً في نافذة منبثقة مثل Download Manager."
             } else {
-                "Ready — click «Add link / video» above or use the browser extension."
+                "Ready — click «+ Add URL» or download from your browser to open the floating download window."
             };
             list = list.child(div().px_2().py_3().text_sm().text_color(p.text_secondary).child(line));
         }
@@ -502,15 +507,36 @@ impl DownloadsView {
     fn render_header_el(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let rtl = crate::i18n::is_rtl();
         let total: u64 = self.live.as_ref().map_or(0, |l| l.iter().map(|d| d.speed).sum());
-        let quality = self.barq_quality;
+        let cfg = crate::barq_download::config();
+
         let add = crate::settings_view::button(
             "dl-add",
             p,
-            if rtl { "+ تحميل رابط أو فيديو" } else { "+ Add link / video" },
+            if rtl { "+ تحميل رابط جديد" } else { "+ Add URL" },
             move |window, cx| {
-                ask_barq_download(quality, window, cx);
+                ask_barq_download(window, cx);
             },
         );
+        let options_btn = h_flex()
+            .id("dl-options-toggle")
+            .h(px(32.))
+            .px_3()
+            .gap_1p5()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(if self.options_open { p.accent } else { p.border })
+            .bg(if self.options_open { p.accent.opacity(0.16) } else { p.hover })
+            .text_sm()
+            .text_color(if self.options_open { p.accent } else { p.text })
+            .cursor_pointer()
+            .hover(|s| s.bg(p.pressed))
+            .child(Icon::new(L::SlidersHorizontal).size(px(14.)))
+            .child(if rtl { "خيارات التحميل" } else { "Options" })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.options_open = !this.options_open;
+                cx.notify();
+            }));
         let open_folder = crate::settings_view::button(
             "dl-open-folder",
             p,
@@ -540,43 +566,6 @@ impl DownloadsView {
         let pop = (!self.windowed).then(|| icon_button("dl-window", L::PictureInPicture2, t!("Ayrı pencerede aç"), p).on_click(|_, _, cx| open_window(cx)));
 
         let bridge_on = crate::barq_download::bridge_online();
-        let ytdlp_on = crate::barq_download::ytdlp_available();
-        let aria2_on = crate::barq_download::aria2_available();
-
-        let mut quality_bar = h_flex().gap_1p5().items_center().flex_wrap();
-        quality_bar = quality_bar.child(
-            div()
-                .text_xs()
-                .text_color(p.text_secondary)
-                .child(if rtl { "جودة الفيديو:" } else { "Video quality:" }),
-        );
-        for q in [
-            crate::barq_download::Quality::Best,
-            crate::barq_download::Quality::P1080,
-            crate::barq_download::Quality::P720,
-            crate::barq_download::Quality::Audio,
-        ] {
-            let active = self.barq_quality == q;
-            quality_bar = quality_bar.child(
-                div()
-                    .id(("barq-q", q as usize))
-                    .px_2p5()
-                    .py_0p5()
-                    .rounded(theme::RADIUS_SM)
-                    .text_xs()
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(if active { p.accent } else { p.border })
-                    .bg(if active { p.accent.opacity(0.16) } else { p.hover })
-                    .text_color(if active { p.accent } else { p.text_secondary })
-                    .hover(|s| s.bg(p.pressed).text_color(p.text))
-                    .child(if rtl { q.label_ar() } else { q.label_en() })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.barq_quality = q;
-                        cx.notify();
-                    })),
-            );
-        }
 
         let status_bar = h_flex()
             .gap_2()
@@ -593,55 +582,43 @@ impl DownloadsView {
                     .text_xs()
                     .text_color(if bridge_on { rgb(0x34D399).into() } else { p.text_secondary })
                     .child(if bridge_on {
-                        if rtl { "● جسر المتصفح متصل (16899)" } else { "● Extension bridge online (16899)" }
+                        if rtl { "● إضافة المتصفح متصلة (16899)" } else { "● Extension bridge online (16899)" }
                     } else if rtl {
                         "○ جسر المتصفح غير متصل"
                     } else {
                         "○ Extension bridge offline"
                     }),
             )
-            .child(if ytdlp_on {
+            .child(
                 h_flex()
                     .px_2p5()
                     .py_0p5()
                     .rounded_full()
-                    .bg(rgb(0x10B981).opacity(0.14))
-                    .text_xs()
-                    .text_color(rgb(0x34D399))
-                    .child(if rtl { "● محرك الفيديو yt-dlp جاهز" } else { "● yt-dlp video engine ready" })
-                    .into_any_element()
-            } else {
-                h_flex()
-                    .id("barq-install-ytdlp")
-                    .px_2p5()
-                    .py_0p5()
-                    .rounded_full()
-                    .bg(p.accent.opacity(0.16))
-                    .border_1()
-                    .border_color(p.accent.opacity(0.4))
+                    .bg(p.accent.opacity(0.14))
                     .text_xs()
                     .text_color(p.accent)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.accent.opacity(0.26)))
-                    .child(if rtl { "⬇ تثبيت محرك الفيديو (yt-dlp)" } else { "⬇ Install yt-dlp video engine" })
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        crate::barq_download::ensure_ytdlp_async();
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
-            .when(aria2_on, |d| {
-                d.child(
-                    h_flex()
-                        .px_2p5()
-                        .py_0p5()
-                        .rounded_full()
-                        .bg(rgb(0x38BDF8).opacity(0.14))
-                        .text_xs()
-                        .text_color(rgb(0x38BDF8))
-                        .child(if rtl { "● مسرّع aria2 نشط" } else { "● aria2 accelerator ready" }),
-                )
-            });
+                    .child(if rtl {
+                        format!("⚡ تقسيم سريع: {} أجزاء", cfg.segments)
+                    } else {
+                        format!("⚡ Multi-segment: {} parts", cfg.segments)
+                    }),
+            )
+            .child(
+                h_flex()
+                    .px_2p5()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(p.hover)
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .child(if cfg.show_popup {
+                        if rtl { "نافذة منبثقة: مفعّلة" } else { "Popup window: On" }
+                    } else if rtl {
+                        "نافذة منبثقة: متوقفة"
+                    } else {
+                        "Popup window: Off"
+                    }),
+            );
 
         v_flex()
             .gap_2p5()
@@ -658,17 +635,189 @@ impl DownloadsView {
                     .child(div().flex_1())
                     .when(total > 0, |d| d.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(ember()).child(crate::transfer_view::speed_text(total as f64))))
                     .child(add)
+                    .child(options_btn)
                     .child(open_folder)
                     .child(open_ext)
                     .children(pop),
             )
-            .child(h_flex().gap_3().items_center().justify_between().flex_wrap().child(quality_bar).child(status_bar))
+            .child(status_bar)
             .child(self.render_skyline(p))
             .into_any_element()
     }
 }
 
-fn ask_barq_download(quality: crate::barq_download::Quality, window: &mut Window, cx: &mut App) {
+fn render_idm_options(p: &Palette, cx: &mut Context<DownloadsView>) -> AnyElement {
+    let cfg = crate::barq_download::config();
+    let mut seg_btns = h_flex().gap_1p5().items_center();
+    for n in [4u8, 8, 16, 32] {
+        let on = cfg.segments == n;
+        seg_btns = seg_btns.child(
+            div()
+                .id(("barq-seg", n as usize))
+                .px_3()
+                .py_1()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if on { p.accent } else { p.border })
+                .bg(if on { p.accent.opacity(0.18) } else { p.hover })
+                .text_xs()
+                .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .text_color(if on { p.accent } else { p.text_secondary })
+                .cursor_pointer()
+                .hover(|s| s.bg(p.pressed).text_color(p.text))
+                .child(format!("{n} أجزاء"))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    crate::barq_download::update_config(|c| c.segments = n);
+                    cx.notify();
+                })),
+        );
+    }
+
+    let popup_toggle = div()
+        .id("barq-popup-toggle")
+        .px_3()
+        .py_1()
+        .rounded(theme::RADIUS_SM)
+        .border_1()
+        .border_color(if cfg.show_popup { p.accent } else { p.border })
+        .bg(if cfg.show_popup { p.accent.opacity(0.18) } else { p.hover })
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if cfg.show_popup { p.accent } else { p.text_secondary })
+        .cursor_pointer()
+        .hover(|s| s.bg(p.pressed))
+        .child(if cfg.show_popup { "✓ مفعّلة (تظهر تلقائياً مثل IDM)" } else { "متوقفة" })
+        .on_click(cx.listener(|_, _, _, cx| {
+            crate::barq_download::update_config(|c| c.show_popup = !c.show_popup);
+            cx.notify();
+        }));
+
+    let cats: [(&'static str, &'static str, String); 6] = [
+        ("archives", "المضغوطات (.zip, .rar, .7z)", cfg.dir_archives.clone()),
+        ("videos", "الفيديوهات (.mp4, .mkv, .webm)", cfg.dir_videos.clone()),
+        ("programs", "البرامج (.exe, .msi, .apk)", cfg.dir_programs.clone()),
+        ("music", "الموسيقى (.mp3, .wav, .m4a)", cfg.dir_music.clone()),
+        ("documents", "المستندات (.pdf, .docx, .xlsx)", cfg.dir_documents.clone()),
+        ("general", "ملفات عامة", cfg.dir_general.clone()),
+    ];
+
+    let mut folder_rows = v_flex().gap_1p5();
+    for (idx, (key, title, path_val)) in cats.into_iter().enumerate() {
+        let cur_for_edit = path_val.clone();
+        let cur_for_open = PathBuf::from(&path_val);
+        folder_rows = folder_rows.child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .px_2p5()
+                .py_1p5()
+                .rounded(theme::RADIUS_SM)
+                .bg(p.hover)
+                .child(
+                    div()
+                        .id(("barq-dir-edit", idx))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(5.))
+                        .bg(p.accent.opacity(0.16))
+                        .text_xs()
+                        .text_color(p.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.accent.opacity(0.28)))
+                        .child("تغيير")
+                        .on_click(move |_, window, cx| {
+                            ask_category_folder(key, title, cur_for_edit.clone(), window, cx);
+                        }),
+                )
+                .child(
+                    icon_button(("barq-dir-open", idx), L::FolderOpen, "فتح المجلد", p).on_click(move |_, _, _| {
+                        let d = cur_for_open.clone();
+                        let _ = std::fs::create_dir_all(&d);
+                        std::thread::spawn(move || {
+                            let _ = rf_win::shell::open(&d);
+                        });
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(path_val),
+                )
+                .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text).child(title)),
+        );
+    }
+
+    v_flex()
+        .mx_2()
+        .mt_2()
+        .mb_3()
+        .p_4()
+        .gap_3()
+        .rounded(theme::RADIUS)
+        .bg(p.tile_bg)
+        .border_1()
+        .border_color(p.border)
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(seg_btns)
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("عدد الأجزاء / الاتصالات لكل ملف:")),
+        )
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(popup_toggle)
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("النافذة المنبثقة عند بدء التحميل:")),
+        )
+        .child(div().h(px(1.)).bg(p.divider))
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_right().text_color(p.text).child("مجلدات الحفظ الافتراضية حسب نوع الملف:"))
+        .child(folder_rows)
+        .into_any_element()
+}
+
+fn ask_category_folder(key: &'static str, title: &'static str, current: String, window: &mut Window, cx: &mut App) {
+    use crate::prompt::{Button, Kind};
+    crate::prompt::show(
+        format!("مجلد الحفظ — {title}"),
+        Some("أدخل المسار الكامل للمجلد الافتراضي لهذا النوع من الملفات:".to_string()),
+        Some((current, r"C:\Users\...\Downloads\...".to_string())),
+        vec![
+            Button::new("حفظ", Kind::Primary, move |text, _, _| {
+                let p = text.unwrap_or_default().trim().to_string();
+                if p.is_empty() {
+                    return Err("أدخل مساراً صحيحاً".to_string());
+                }
+                let _ = std::fs::create_dir_all(&p);
+                crate::barq_download::update_config(|c| match key {
+                    "archives" => c.dir_archives = p.clone(),
+                    "videos" => c.dir_videos = p.clone(),
+                    "programs" => c.dir_programs = p.clone(),
+                    "music" => c.dir_music = p.clone(),
+                    "documents" => c.dir_documents = p.clone(),
+                    _ => c.dir_general = p.clone(),
+                });
+                Ok(())
+            }),
+            Button::cancel(),
+        ],
+        window,
+        cx,
+    );
+}
+
+fn ask_barq_download(window: &mut Window, cx: &mut App) {
     use crate::prompt::{Button, Kind};
     let rtl = crate::i18n::is_rtl();
     let initial = cx
@@ -678,11 +827,11 @@ fn ask_barq_download(quality: crate::barq_download::Quality, window: &mut Window
         .filter(|t| t.starts_with("http://") || t.starts_with("https://"))
         .unwrap_or_default();
     crate::prompt::show(
-        if rtl { "تحميل ملف أو فيديو — برق داونلود" } else { "Barq Download — Add URL" },
+        if rtl { "تحميل رابط جديد — برق داونلود" } else { "Barq Download — Add URL" },
         Some(if rtl {
-            format!("يدعم روابط الملفات المباشرة وفيديوهات YouTube / TikTok / Instagram / Facebook (الجودة: {})", quality.label_ar())
+            "سيتم تقسيم الملف تلقائياً للتحميل بأقصى سرعة مع دعم الإيقاف المؤقت والاستئناف والنافذة المنبثقة.".to_string()
         } else {
-            format!("Supports direct files and YouTube / TikTok / Instagram / Facebook videos (Quality: {})", quality.label_en())
+            "File will be split into parallel segments with Pause/Resume support.".to_string()
         }),
         Some((initial, "https://...".to_string())),
         vec![
@@ -693,7 +842,6 @@ fn ask_barq_download(quality: crate::barq_download::Quality, window: &mut Window
                 }
                 crate::barq_download::enqueue(crate::barq_download::IncomingRequest {
                     url,
-                    quality: Some(quality),
                     ..Default::default()
                 });
                 Ok(())
@@ -710,8 +858,11 @@ fn barq_task_row(t: &crate::barq_download::DownloadTask, p: &Palette, cx: &mut C
     let id = t.id;
     let save_dir = t.save_dir.clone();
     let running = matches!(t.status, TaskStatus::Preparing | TaskStatus::Running);
+    let paused = t.status == TaskStatus::Paused;
+    let error = t.status == TaskStatus::Error;
     let bar_color: Hsla = match t.status {
         TaskStatus::Done => rgb(0x10B981).into(),
+        TaskStatus::Paused => rgb(0xF59E0B).into(),
         TaskStatus::Error => p.danger,
         TaskStatus::Cancelled => p.text_tertiary,
         _ => p.accent,
@@ -724,6 +875,32 @@ fn barq_task_row(t: &crate::barq_download::DownloadTask, p: &Palette, cx: &mut C
     } else {
         String::new()
     };
+
+    // IDM-style multi-segment progress bar
+    let mut bar = h_flex().h(px(8.)).w_full().gap(px(2.)).items_center();
+    if t.segments.len() > 1 {
+        for seg in &t.segments {
+            bar = bar.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(2.))
+                    .bg(p.pressed)
+                    .overflow_hidden()
+                    .child(div().h_full().bg(bar_color).w(relative(seg.fraction()))),
+            );
+        }
+    } else {
+        bar = bar.child(
+            div()
+                .flex_1()
+                .h_full()
+                .rounded_full()
+                .bg(p.pressed)
+                .overflow_hidden()
+                .child(div().h_full().rounded_full().bg(bar_color).w(relative(t.progress.clamp(0.0, 1.0)))),
+        );
+    }
 
     v_flex()
         .id(("barq-task", id as usize))
@@ -748,11 +925,32 @@ fn barq_task_row(t: &crate::barq_download::DownloadTask, p: &Palette, cx: &mut C
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(bar_color)
-                        .child(t.kind.badge_ar()),
+                        .child(t.category.label_ar()),
                 )
                 .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).overflow_hidden().whitespace_nowrap().text_ellipsis().child(t.name.clone()))
                 .when(!t.speed_text.is_empty(), |d| d.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(t.speed_text.clone())))
                 .when(!t.eta_text.is_empty(), |d| d.child(div().text_xs().text_color(p.text_secondary).child(t.eta_text.clone())))
+                .when(running, |d| {
+                    d.child(
+                        icon_button(("barq-pause", id as usize), L::Pause, "إيقاف مؤقت", p).on_click(cx.listener(move |_, _, _, cx| {
+                            crate::barq_download::pause_task(id);
+                            cx.notify();
+                        })),
+                    )
+                })
+                .when(paused || error, |d| {
+                    d.child(
+                        icon_button(("barq-resume", id as usize), L::Play, "استئناف التحميل", p).on_click(cx.listener(move |_, _, _, cx| {
+                            crate::barq_download::resume_task(id);
+                            cx.notify();
+                        })),
+                    )
+                })
+                .child(
+                    icon_button(("barq-pop", id as usize), L::PictureInPicture2, "فتح في نافذة منبثقة", p).on_click(move |_, _, cx| {
+                        crate::barq_download::open_popup(id, cx);
+                    }),
+                )
                 .child(
                     icon_button(("barq-open", id as usize), L::FolderOpen, "فتح مجلد الحفظ", p).on_click(move |_, _, _| {
                         let d = save_dir.clone();
@@ -761,7 +959,7 @@ fn barq_task_row(t: &crate::barq_download::DownloadTask, p: &Palette, cx: &mut C
                         });
                     }),
                 )
-                .when(running, |d| {
+                .when(running || paused, |d| {
                     d.child(
                         icon_button(("barq-cancel", id as usize), L::X, "إلغاء التحميل", p).on_click(cx.listener(move |_, _, _, cx| {
                             crate::barq_download::cancel_task(id);
@@ -770,15 +968,7 @@ fn barq_task_row(t: &crate::barq_download::DownloadTask, p: &Palette, cx: &mut C
                     )
                 }),
         )
-        .child(
-            div()
-                .h(px(7.))
-                .w_full()
-                .rounded_full()
-                .bg(p.pressed)
-                .overflow_hidden()
-                .child(div().h_full().rounded_full().bg(bar_color).w(relative(t.progress.clamp(0.0, 1.0)))),
-        )
+        .child(bar)
         .child(
             h_flex()
                 .justify_between()
