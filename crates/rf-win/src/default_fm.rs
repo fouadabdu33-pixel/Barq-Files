@@ -17,7 +17,7 @@ const THIS_PC_CLSID: &str = r"CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 /// each name to its own view.
 const SHELL_CLASS_VERBS: [(&str, &str); 2] = [
     (RECYCLE_BIN_CLSID, "shell:RecycleBinFolder"),
-    (THIS_PC_CLSID, "shell:MyComputerFolder"),
+    (THIS_PC_CLSID, "::{679f85cb-0220-4080-b29b-5540cc05aab6}"),
 ];
 /// zip (CompressedFolder) and 7z, rar, tar, gz… (ArchiveFolder): their `open` verbs. Earlier
 /// versions pointed these at rustyfiles; no more: "Open with" then merged Windows' own handler
@@ -420,7 +420,7 @@ mod tests {
         // the desktop Recycle Bin runs this verb (issue 2577)
         assert_eq!(verb_command(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")).as_deref(), Some(r#""C:\x\rustyfiles.exe" "shell:RecycleBinFolder""#));
         // the desktop This PC icon runs this verb too (issue 2577)
-        assert_eq!(verb_command(&root, &format!(r"{THIS_PC_CLSID}\shell\open")).as_deref(), Some(r#""C:\x\rustyfiles.exe" "shell:MyComputerFolder""#));
+        assert_eq!(verb_command(&root, &format!(r"{THIS_PC_CLSID}\shell\open")).as_deref(), Some(r#""C:\x\rustyfiles.exe" "::{679f85cb-0220-4080-b29b-5540cc05aab6}""#));
         // Windows' own archive handlers stay Explorer's
         assert!(!ARCHIVE_VERBS.iter().any(|v| ours(&root, v)));
         assert!(app_registered(r"C:\x\rustyfiles.exe", &root));
