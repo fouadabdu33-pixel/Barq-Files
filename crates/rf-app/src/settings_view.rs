@@ -6788,7 +6788,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         update_card(p, &s),
         section(p, "شركة نبراس الرائد"),
         link_row(p, "site", L::Globe, "الموقع الرسمي — شركة نبراس الرائد", Some("https://nibrasalraedoon.com/"), |_, _| open_url(SITE_URL)),
-        section(p, "GitHub"),
+        section(p, "المستودع والتطوير"),
         link_row(p, "gh-star", L::Star, t!("GitHub'da yıldız ver"), Some("fouadabdu33-pixel/Barq-Files"), |_, _| open_url(REPO_URL)),
         link_row(p, "gh-issue", L::MessageSquare, t!("Hata bildir ya da öneride bulun"), None, |_, _| open_url(ISSUES_URL)),
         link_row(p, "gh-notes", L::ScrollText, t!("Sürüm notları"), None, |_, _| open_url(RELEASES_URL)),

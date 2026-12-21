@@ -216,10 +216,10 @@ impl DanceStyle {
 
     pub fn label_ar(self) -> &'static str {
         match self {
-            Self::Wiggle => "رقص خفيف (Wiggle)",
-            Self::Hop => "قفز لطيف (Hop)",
-            Self::Orbit => "دوران مرح (Orbit)",
-            Self::Jiggle => "اهتزاز سريع (Jiggle)",
+            Self::Wiggle => "تمايل خفيف",
+            Self::Hop => "قفز لطيف",
+            Self::Orbit => "دوران مرح",
+            Self::Jiggle => "اهتزاز سريع",
         }
     }
 }
@@ -349,7 +349,7 @@ pub const SHAPES: &[ShapeDef] = &[
     ShapeDef { id: "clock", name_ar: "ساعة", name_en: "Clock", category: B, aspect: FIT, glyph: "◔" },
     ShapeDef { id: "grid", name_ar: "شبكة منظمة", name_en: "Classic Grid", category: B, aspect: FILL, glyph: "⊞" },
     // Advanced (25)
-    ShapeDef { id: "lightning", name_ar: "برق (Barq)", name_en: "Barq Lightning", category: A, aspect: FIT, glyph: "⚡" },
+    ShapeDef { id: "lightning", name_ar: "شعار برق", name_en: "Barq Lightning", category: A, aspect: FIT, glyph: "⚡" },
     ShapeDef { id: "crown", name_ar: "تاج ملكي", name_en: "Crown", category: A, aspect: FIT, glyph: "♛" },
     ShapeDef { id: "moon-stars", name_ar: "هلال ونجمة", name_en: "Crescent & Star", category: A, aspect: FIT, glyph: "☪" },
     ShapeDef { id: "rose", name_ar: "وردة رباعية", name_en: "Rose Curve", category: A, aspect: FIT, glyph: "❀" },
@@ -2589,6 +2589,56 @@ pub fn sleep_workstation() {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = std::process::Command::new("rundll32.exe")
         .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+pub fn hibernate_workstation() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("shutdown.exe")
+        .args(["/h"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+pub fn shutdown_workstation() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("shutdown.exe")
+        .args(["/s", "/t", "0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+pub fn restart_workstation() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("shutdown.exe")
+        .args(["/r", "/t", "0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+pub fn schedule_shutdown_minutes(minutes: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let secs = (minutes.max(1) as u64 * 60).to_string();
+    let _ = std::process::Command::new("shutdown.exe")
+        .args(["/a"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = std::process::Command::new("shutdown.exe")
+        .args(["/s", "/t", &secs])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+pub fn cancel_scheduled_shutdown() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("shutdown.exe")
+        .args(["/a"])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }

@@ -38,6 +38,7 @@ pub enum GadgetKind {
     QuickNotes,
     Uptime,
     QuickLaunch,
+    PowerControl,
     HudBar,
 }
 
@@ -56,6 +57,7 @@ impl GadgetKind {
         Self::QuickNotes,
         Self::Uptime,
         Self::QuickLaunch,
+        Self::PowerControl,
         Self::HudBar,
     ];
 
@@ -70,30 +72,32 @@ impl GadgetKind {
             Self::Network => "مراقب سرعة الإنترنت",
             Self::Weather => "الطقس المحلي المباشر",
             Self::Calendar => "التقويم الشهري الذكي",
-            Self::Stopwatch => "مؤقت وبومودورو التركيز",
+            Self::Stopwatch => "مؤقت التركيز والعمل",
             Self::QuickNotes => "قائمة المهام السريعة",
-            Self::Uptime => "وقت التشغيل والمواصفات",
+            Self::Uptime => "وقت التشغيل ومواصفات الجهاز",
             Self::QuickLaunch => "اختصارات النظام السريعة",
-            Self::HudBar => "شريط الأداء الشامل (HUD)",
+            Self::PowerControl => "التحكم بالطاقة والإطفاء المجدول",
+            Self::HudBar => "شريط المعلومات الشامل",
         }
     }
 
     pub fn desc_ar(self) -> &'static str {
         match self {
-            Self::CpuRam => "قياس لحظي للمعالج والرام مع رسم بياني حي",
-            Self::ClockPower => "ساعة رقمية مع التاريخ وأزرار قفل وسكون فورية",
-            Self::AnalogClock => "تصميم فاخر يعرض الوقت واليوم والتاريخ العربي",
-            Self::Battery => "نسبة الشحن وحالة الشاحن بتصميم زجاجي متوهج",
-            Self::Volume => "معادل صوت من 12 شريطاً قابلاً للضغط وكتم فوري",
-            Self::Drives => "مراقبة المساحة المستخدمة والمتبقية لكل قرص",
-            Self::Network => "سرعة التحميل والرفع اللحظية مع رسم بياني",
-            Self::Weather => "درجة الحرارة والرطوبة والرياح لمدينتك مباشرة",
-            Self::Calendar => "تقويم شهري أنيق يبرز تاريخ اليوم بوضوح",
-            Self::Stopwatch => "ساعة إيقاف + مؤقت بومودورو 25 دقيقة للتركيز",
-            Self::QuickNotes => "مهام يومية سريعة قابلة للتحديد والإنجاز",
-            Self::Uptime => "مدة تشغيل الجهاز وعدد أنوية المعالج والرام",
-            Self::QuickLaunch => "فتح الحاسبة والمفكرة ومدير المهام والطرفية بضغطة",
-            Self::HudBar => "شريط أفقي مدمج يجمع الساعة والمعالج والبطارية والصوت",
+            Self::CpuRam => "يعرض ضغط المعالج واستخدام الذاكرة لحظياً مع رسم بياني",
+            Self::ClockPower => "يعرض الوقت والتاريخ مع أزرار فورية لقفل الشاشة أو السكون",
+            Self::AnalogClock => "تصميم أنيق يعرض الوقت واليوم والتاريخ باللغة العربية",
+            Self::Battery => "يعرض نسبة شحن البطارية وهل الجهاز متصل بالشاحن أم لا",
+            Self::Volume => "يتيح رفع وخفض صوت الجهاز أو كتمه بضغطة مباشرة",
+            Self::Drives => "يعرض المساحة المستخدمة والمتبقية في كل قرص على جهازك",
+            Self::Network => "يعرض سرعة التحميل والرفع الحالية للإنترنت بالثانية",
+            Self::Weather => "يعرض درجة الحرارة وحالة الجو والرطوبة لمدينتك تلقائياً",
+            Self::Calendar => "يعرض أيام الشهر الحالي بالعربية ويميّز تاريخ اليوم",
+            Self::Stopwatch => "ساعة إيقاف لحساب الوقت مع مؤقت تركيز 25 دقيقة",
+            Self::QuickNotes => "قائمة بسيطة لمهامك اليومية يمكنك تأشير المنجز منها",
+            Self::Uptime => "يعرض مدة تشغيل الجهاز منذ آخر إقلاع ومواصفات الذاكرة",
+            Self::QuickLaunch => "أزرار سريعة لفتح الحاسبة والمفكرة ومدير المهام والإعدادات",
+            Self::PowerControl => "إطفاء وإعادة تشغيل وسبات وسكون وإطفاء تلقائي بوقت محدد",
+            Self::HudBar => "شريط أفقي رفيع يجمع الوقت والمعالج والذاكرة والبطارية والصوت",
         }
     }
 
@@ -112,6 +116,7 @@ impl GadgetKind {
             Self::QuickNotes => L::FileText,
             Self::Uptime => L::Monitor,
             Self::QuickLaunch => L::AppWindow,
+            Self::PowerControl => L::Power,
             Self::HudBar => L::LayoutGrid,
         }
     }
@@ -131,6 +136,7 @@ impl GadgetKind {
             Self::QuickNotes => (248.0, 182.0),
             Self::Uptime => (248.0, 134.0),
             Self::QuickLaunch => (248.0, 144.0),
+            Self::PowerControl => (264.0, 186.0),
             Self::HudBar => (460.0, 58.0),
         }
     }
@@ -143,16 +149,33 @@ pub enum GadgetTheme {
     RoyalGold = 1,
     NeonViolet = 2,
     Emerald = 3,
+    RubyCrimson = 4,
+    OceanBlue = 5,
+    ArcticFrost = 6,
+    SunsetCoral = 7,
 }
 
 impl GadgetTheme {
-    pub const ALL: &'static [Self] = &[Self::CyberDark, Self::RoyalGold, Self::NeonViolet, Self::Emerald];
+    pub const ALL: &'static [Self] = &[
+        Self::CyberDark,
+        Self::RoyalGold,
+        Self::NeonViolet,
+        Self::Emerald,
+        Self::RubyCrimson,
+        Self::OceanBlue,
+        Self::ArcticFrost,
+        Self::SunsetCoral,
+    ];
 
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::RoyalGold,
             2 => Self::NeonViolet,
             3 => Self::Emerald,
+            4 => Self::RubyCrimson,
+            5 => Self::OceanBlue,
+            6 => Self::ArcticFrost,
+            7 => Self::SunsetCoral,
             _ => Self::CyberDark,
         }
     }
@@ -161,8 +184,12 @@ impl GadgetTheme {
         match self {
             Self::CyberDark => "ليلي سماوي",
             Self::RoyalGold => "ذهبي ملكي",
-            Self::NeonViolet => "بنفسجي نيون",
+            Self::NeonViolet => "بنفسجي مشرق",
             Self::Emerald => "زمردي هادئ",
+            Self::RubyCrimson => "ياقوتي قرمزي",
+            Self::OceanBlue => "أزرق محيطي",
+            Self::ArcticFrost => "زجاجي ثلجي",
+            Self::SunsetCoral => "غروب نحاسي",
         }
     }
 
@@ -173,6 +200,10 @@ impl GadgetTheme {
             Self::RoyalGold => (gpui_kit::rgba(0x14110CEB), gpui_kit::rgba(0xF59E0B66), gpui_kit::rgb(0xFBBF24).into()),
             Self::NeonViolet => (gpui_kit::rgba(0x130D24EB), gpui_kit::rgba(0xA78BFA66), gpui_kit::rgb(0xC084FC).into()),
             Self::Emerald => (gpui_kit::rgba(0x081B15EB), gpui_kit::rgba(0x34D39966), gpui_kit::rgb(0x34D399).into()),
+            Self::RubyCrimson => (gpui_kit::rgba(0x1C0A12EB), gpui_kit::rgba(0xF43F5E66), gpui_kit::rgb(0xFB7185).into()),
+            Self::OceanBlue => (gpui_kit::rgba(0x07152BEB), gpui_kit::rgba(0x60A5FA66), gpui_kit::rgb(0x60A5FA).into()),
+            Self::ArcticFrost => (gpui_kit::rgba(0x16202EE0), gpui_kit::rgba(0xE2E8F066), gpui_kit::rgb(0xE2E8F0).into()),
+            Self::SunsetCoral => (gpui_kit::rgba(0x1E110CEB), gpui_kit::rgba(0xFB923C66), gpui_kit::rgb(0xFB923C).into()),
         }
     }
 }
@@ -245,7 +276,7 @@ struct OpenEntry {
     order: u64,
 }
 
-static GLOBAL_SCALE_PCT: AtomicU8 = AtomicU8::new(100);
+static GLOBAL_SCALE_PCT: AtomicU8 = AtomicU8::new(75);
 static CURRENT_THEME: AtomicU8 = AtomicU8::new(0);
 static NEXT_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static OPEN_GADGETS: LazyLock<Mutex<HashMap<GadgetKind, OpenEntry>>> = LazyLock::new(Default::default);
@@ -273,7 +304,7 @@ pub fn set_theme(t: GadgetTheme, cx: &mut App) {
 }
 
 pub fn set_global_scale_pct(pct: u8, cx: &mut App) {
-    let clamped = pct.clamp(75, 160);
+    let clamped = pct.clamp(60, 150);
     GLOBAL_SCALE_PCT.store(clamped, Ordering::Relaxed);
     let handles: Vec<AnyWindowHandle> = OPEN_GADGETS
         .lock()
@@ -560,6 +591,7 @@ struct GadgetView {
     timer_secs: u64,
     notes: Vec<(String, bool)>,
     weather: Option<WeatherInfo>,
+    shutdown_left_secs: Option<u64>,
 }
 
 impl Drop for GadgetView {
@@ -608,6 +640,13 @@ impl GadgetView {
                             v.timer_secs += 1;
                         }
                     }
+                    if let Some(left) = v.shutdown_left_secs {
+                        if left > 0 {
+                            v.shutdown_left_secs = Some(left - 1);
+                        } else {
+                            v.shutdown_left_secs = None;
+                        }
+                    }
                     v.metrics = snap;
                     cx.notify();
                 });
@@ -635,6 +674,7 @@ impl GadgetView {
                 ("استراحة قصيرة للعين".into(), false),
             ],
             weather: None,
+            shutdown_left_secs: None,
         }
     }
 
@@ -643,7 +683,7 @@ impl GadgetView {
     }
 
     fn apply_scale(&mut self, next_pct: u8, window: &mut Window, cx: &mut Context<Self>) {
-        let clamped = next_pct.clamp(75, 160);
+        let clamped = next_pct.clamp(60, 150);
         self.scale_pct = clamped;
         let sc = clamped as f32 / 100.0;
         let (bw, bh) = self.kind.base_size();
@@ -795,8 +835,8 @@ impl GadgetView {
             .p(px(12. * sc))
             .justify_between()
             .child(self.header("المعالج والذاكرة", accent, cx))
-            .child(gauge("المعالج CPU", m.cpu_pct, String::new(), accent))
-            .child(gauge("الذاكرة RAM", m.ram_pct, format!("{:.1}/{:.0} GB", m.ram_used_gb, m.ram_total_gb), violet))
+            .child(gauge("المعالج", m.cpu_pct, String::new(), accent))
+            .child(gauge("الذاكرة", m.ram_pct, format!("{:.1}/{:.0} جيجا", m.ram_used_gb, m.ram_total_gb), violet))
             .child(spark)
             .into_any_element()
     }
@@ -805,7 +845,8 @@ impl GadgetView {
         let sc = self.sc();
         let amber: Hsla = gpui_kit::rgb(0xF59E0B).into();
         let now = chrono::Local::now();
-        let time_str = now.format("%I:%M:%S %p").to_string();
+        let ampm = if now.format("%p").to_string() == "AM" { "ص" } else { "م" };
+        let time_str = format!("{} {ampm}", now.format("%I:%M:%S"));
         let date_str = now.format("%Y / %m / %d").to_string();
 
         let pbtn = |id: &'static str, label: &'static str, col: Hsla, on_click: fn()| {
@@ -1039,7 +1080,7 @@ impl GadgetView {
                             .justify_between()
                             .text_size(px(10.5 * sc))
                             .child(div().font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(d.label.clone()))
-                            .child(div().text_color(gpui_kit::rgba(0x94A3B8EE)).child(format!("{:.0}/{:.0} GB ({}%)", d.used_gb, d.total_gb, d.used_pct))),
+                            .child(div().text_color(gpui_kit::rgba(0x94A3B8EE)).child(format!("{:.0}/{:.0} جيجا ({}%)", d.used_gb, d.total_gb, d.used_pct))),
                     )
                     .child(
                         div()
@@ -1407,7 +1448,7 @@ impl GadgetView {
                     .text_size(px(10. * sc))
                     .text_color(gpui_kit::rgba(0xCBD5E1EE))
                     .child(format!("الجهاز: {host}"))
-                    .child(format!("{cores} نواة · {:.0} GB", self.metrics.ram_total_gb)),
+                    .child(format!("{cores} نواة · {:.0} جيجا", self.metrics.ram_total_gb)),
             )
             .into_any_element()
     }
@@ -1463,12 +1504,148 @@ impl GadgetView {
             .into_any_element()
     }
 
+    fn render_power_control(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
+        let red: Hsla = gpui_kit::rgb(0xEF4444).into();
+        let amber: Hsla = gpui_kit::rgb(0xF59E0B).into();
+        let violet: Hsla = gpui_kit::rgb(0xA78BFA).into();
+        let green: Hsla = gpui_kit::rgb(0x30D158).into();
+
+        let pbtn = |id: &'static str, lbl: &'static str, col: Hsla, on_click: fn()| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(28. * sc))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .bg(col.opacity(0.18))
+                .border_1()
+                .border_color(col.opacity(0.45))
+                .text_size(px(10.5 * sc))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(col)
+                .cursor_pointer()
+                .hover(|s| s.bg(col.opacity(0.32)))
+                .child(lbl)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, _| on_click())
+        };
+
+        let mut timer_row = h_flex().w_full().gap(px(5. * sc));
+        for &(mins, lbl) in &[(15u32, "15 د"), (30, "30 د"), (60, "ساعة"), (120, "ساعتين")] {
+            timer_row = timer_row.child(
+                div()
+                    .id(("gad-pw-t", mins as usize))
+                    .flex_1()
+                    .h(px(24. * sc))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .bg(accent.opacity(0.14))
+                    .border_1()
+                    .border_color(accent.opacity(0.38))
+                    .text_size(px(10. * sc))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(gpui_kit::rgb(0xF8FAFC))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(accent.opacity(0.30)))
+                    .child(lbl)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        icon_flow::schedule_shutdown_minutes(mins);
+                        this.shutdown_left_secs = Some(mins as u64 * 60);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let status_row = if let Some(left) = self.shutdown_left_secs {
+            let m = left / 60;
+            let s = left % 60;
+            h_flex()
+                .w_full()
+                .px(px(6. * sc))
+                .py(px(3. * sc))
+                .rounded(px(5.))
+                .bg(red.opacity(0.16))
+                .border_1()
+                .border_color(red.opacity(0.45))
+                .items_center()
+                .justify_between()
+                .child(div().text_size(px(10. * sc)).font_weight(FontWeight::BOLD).text_color(red).child(format!("الإطفاء خلال {m:02}:{s:02}")))
+                .child(
+                    div()
+                        .id("gad-pw-cancel")
+                        .px(px(6. * sc))
+                        .py(px(2. * sc))
+                        .rounded(px(4.))
+                        .bg(green.opacity(0.22))
+                        .text_size(px(10. * sc))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(green)
+                        .cursor_pointer()
+                        .child("إلغاء الإطفاء")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            icon_flow::cancel_scheduled_shutdown();
+                            this.shutdown_left_secs = None;
+                            cx.notify();
+                        })),
+                )
+        } else {
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(div().text_size(px(10. * sc)).text_color(gpui_kit::rgba(0x94A3B8EE)).child("إطفاء تلقائي بعد:"))
+                .child(
+                    div()
+                        .id("gad-pw-cancel-idle")
+                        .text_size(px(10. * sc))
+                        .text_color(accent)
+                        .cursor_pointer()
+                        .child("إلغاء أي مؤقت")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, _| icon_flow::cancel_scheduled_shutdown()),
+                )
+        };
+
+        v_flex()
+            .size_full()
+            .p(px(12. * sc))
+            .justify_between()
+            .child(self.header("التحكم بالطاقة والإطفاء", red, cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(6. * sc))
+                    .child(pbtn("gad-pw-off", "إطفاء الجهاز", red, icon_flow::shutdown_workstation))
+                    .child(pbtn("gad-pw-rst", "إعادة التشغيل", amber, icon_flow::restart_workstation)),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(6. * sc))
+                    .child(pbtn("gad-pw-hib", "وضع السبات", violet, icon_flow::hibernate_workstation))
+                    .child(pbtn("gad-pw-slp", "السكون", accent, icon_flow::sleep_workstation))
+                    .child(pbtn("gad-pw-lck", "قفل", green, icon_flow::lock_workstation)),
+            )
+            .child(status_row)
+            .child(timer_row)
+            .into_any_element()
+    }
+
     fn render_hud_bar(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let sc = self.sc();
         let green: Hsla = gpui_kit::rgb(0x30D158).into();
         let violet: Hsla = gpui_kit::rgb(0xA78BFA).into();
         let m = &self.metrics;
-        let now = chrono::Local::now().format("%I:%M %p").to_string();
+        let now_dt = chrono::Local::now();
+        let ampm = if now_dt.format("%p").to_string() == "AM" { "ص" } else { "م" };
+        let now = format!("{} {ampm}", now_dt.format("%I:%M"));
         let kind = self.kind;
         let cur_pct = self.scale_pct;
 
@@ -1505,10 +1682,10 @@ impl GadgetView {
             .gap(px(10. * sc))
             .items_center()
             .child(div().text_size(px(12. * sc)).font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(now))
-            .child(chip("CPU", format!("{}%", m.cpu_pct), accent))
-            .child(chip("RAM", format!("{}%", m.ram_pct), violet))
-            .child(chip("BAT", format!("{}%", if m.battery_present { m.battery_pct } else { 100 }), green))
-            .child(chip("VOL", if m.volume_muted { "×".into() } else { format!("{}%", m.volume_pct) }, accent))
+            .child(chip("المعالج", format!("{}%", m.cpu_pct), accent))
+            .child(chip("الذاكرة", format!("{}%", m.ram_pct), violet))
+            .child(chip("البطارية", format!("{}%", if m.battery_present { m.battery_pct } else { 100 }), green))
+            .child(chip("الصوت", if m.volume_muted { "صامت".into() } else { format!("{}%", m.volume_pct) }, accent))
             .child(div().flex_1())
             .child(mini("gad-hud-sm", "−", accent.opacity(0.32)).on_click(cx.listener(move |this, _, window, cx| {
                 this.apply_scale(cur_pct.saturating_sub(15), window, cx);
@@ -1542,6 +1719,7 @@ impl Render for GadgetView {
             GadgetKind::QuickNotes => self.render_quick_notes(cx),
             GadgetKind::Uptime => self.render_uptime(accent, cx),
             GadgetKind::QuickLaunch => self.render_quick_launch(accent, cx),
+            GadgetKind::PowerControl => self.render_power_control(accent, cx),
             GadgetKind::HudBar => self.render_hud_bar(accent, cx),
         };
         div()

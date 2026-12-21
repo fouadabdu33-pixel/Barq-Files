@@ -630,17 +630,17 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         "iflow-dance-toggle",
         p,
         if dancing { L::Square } else { L::Sparkles },
-        if dancing { "إيقاف Dance Icon" } else { "تفعيل Dance Icon (رقص عند التأشير)" },
+        if dancing { "إيقاف حركة الأيقونات" } else { "تفعيل حركة الأيقونات عند التأشير" },
         if dancing { 2 } else { 1 },
         move |_, _| {
             if icon_flow::is_dancing() {
                 icon_flow::stop_dance();
                 STATE.lock().unwrap_or_else(|e| e.into_inner()).status =
-                    Some("تم إيقاف ميزة Dance Icon وإعادة الأيقونات لثباتها ✓".into());
+                    Some("تم إيقاف حركة الأيقونات عند التأشير وإعادتها لثباتها ✓".into());
             } else {
                 icon_flow::start_dance();
                 STATE.lock().unwrap_or_else(|e| e.into_inner()).status =
-                    Some("تم تفعيل Dance Icon! مرّر الماوس على أي أيقونة في سطح المكتب لتتحرك برقة ✨".into());
+                    Some("تم التفعيل! مرّر مؤشر الفأرة فوق أي أيقونة على سطح المكتب لتتحرك بلطف ✨".into());
             }
         },
     );
@@ -658,23 +658,23 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         .gap_1p5()
         .flex_wrap()
         .items_center()
-        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("درجة الحركة:"))
-        .child(pill_btn("iflow-da-2", p, "خفيف جداً (2px)", cur_dance_amp <= 2, |_, _| icon_flow::set_dance_intensity(2)))
-        .child(pill_btn("iflow-da-4", p, "ناعم (4px)", (3..=5).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(4)))
-        .child(pill_btn("iflow-da-7", p, "متوسط (7px)", (6..=8).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(7)))
-        .child(pill_btn("iflow-da-11", p, "واضح (11px)", (9..=13).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(11)))
-        .child(pill_btn("iflow-da-16", p, "قوي (16px)", cur_dance_amp >= 14, |_, _| icon_flow::set_dance_intensity(16)));
+        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("مسافة الحركة:"))
+        .child(pill_btn("iflow-da-2", p, "خفيف جداً", cur_dance_amp <= 2, |_, _| icon_flow::set_dance_intensity(2)))
+        .child(pill_btn("iflow-da-4", p, "ناعم", (3..=5).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(4)))
+        .child(pill_btn("iflow-da-7", p, "متوسط", (6..=8).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(7)))
+        .child(pill_btn("iflow-da-11", p, "واضح", (9..=13).contains(&cur_dance_amp), |_, _| icon_flow::set_dance_intensity(11)))
+        .child(pill_btn("iflow-da-16", p, "قوي", cur_dance_amp >= 14, |_, _| icon_flow::set_dance_intensity(16)));
 
     let dance_speeds = h_flex()
         .gap_1p5()
         .flex_wrap()
         .items_center()
-        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("سرعة الرقص:"))
+        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("سرعة الحركة:"))
         .child(pill_btn("iflow-sp-1", p, "بطيء جداً", cur_dance_spd == 1, |_, _| icon_flow::set_dance_speed(1)))
         .child(pill_btn("iflow-sp-2", p, "بطيء", cur_dance_spd == 2, |_, _| icon_flow::set_dance_speed(2)))
         .child(pill_btn("iflow-sp-3", p, "متوسط", cur_dance_spd == 3, |_, _| icon_flow::set_dance_speed(3)))
         .child(pill_btn("iflow-sp-4", p, "سريع", cur_dance_spd == 4, |_, _| icon_flow::set_dance_speed(4)))
-        .child(pill_btn("iflow-sp-5", p, "فائق", cur_dance_spd == 5, |_, _| icon_flow::set_dance_speed(5)));
+        .child(pill_btn("iflow-sp-5", p, "سريع جداً", cur_dance_spd == 5, |_, _| icon_flow::set_dance_speed(5)));
 
     let dance_card = v_flex()
         .w_full()
@@ -700,16 +700,16 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
                                 .child(if dancing {
-                                    "Dance Icon — رقص الأيقونات عند تمرير الماوس (مفعّل الآن)"
+                                    "رقص الأيقونات عند تمرير الفأرة (مفعّل الآن)"
                                 } else {
-                                    "Dance Icon — رقص الأيقونات عند تمرير الماوس"
+                                    "رقص الأيقونات عند تمرير الفأرة"
                                 }),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(p.text_secondary)
-                                .child("تحكّم بدرجة الحركة وسرعة الرقص لحظياً — ترجع الأيقونة لمكانها فوراً عند ابتعاد الماوس."),
+                                .child("عند تمرير مؤشر الفأرة على أي أيقونة في سطح المكتب تتحرك بلطف ثم تعود لمكانها تلقائياً عند الابتعاد عنها."),
                         ),
                 )
                 .child(dance_toggle),
@@ -834,7 +834,7 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         .child(pill_btn(
             "iflow-loop",
             p,
-            "دوران مستمر (Loop)",
+            "حركة مستمرة",
             st.anim.loop_mode,
             |_, _| {
                 let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -980,10 +980,11 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         .flex_wrap()
         .items_center()
         .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("حجم الأدوات:"))
-        .child(pill_btn("iflow-gs-80", p, "صغير (80%)", cur_gad_scale <= 85, |_, cx| desktop_gadgets::set_global_scale_pct(80, cx)))
-        .child(pill_btn("iflow-gs-100", p, "متوسط (100%)", (86..=110).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(100, cx)))
-        .child(pill_btn("iflow-gs-125", p, "كبير (125%)", (111..=135).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(125, cx)))
-        .child(pill_btn("iflow-gs-150", p, "ضخم (150%)", cur_gad_scale >= 136, |_, cx| desktop_gadgets::set_global_scale_pct(150, cx)));
+        .child(pill_btn("iflow-gs-65", p, "صغير جداً", cur_gad_scale <= 68, |_, cx| desktop_gadgets::set_global_scale_pct(65, cx)))
+        .child(pill_btn("iflow-gs-75", p, "مدمج (افتراضي)", (69..=84).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(75, cx)))
+        .child(pill_btn("iflow-gs-95", p, "متوسط", (85..=108).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(95, cx)))
+        .child(pill_btn("iflow-gs-120", p, "كبير", (109..=132).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(120, cx)))
+        .child(pill_btn("iflow-gs-145", p, "ضخم", cur_gad_scale >= 133, |_, cx| desktop_gadgets::set_global_scale_pct(145, cx)));
 
     let cur_theme = desktop_gadgets::current_theme();
     let mut gad_theme_row = h_flex()
@@ -1065,13 +1066,13 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
                                 .text_sm()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.text)
-                                .child("أدوات سطح المكتب المدمجة — Barq Gadgets (14 أداة · حفظ تلقائي مع إعادة التشغيل)"),
+                                .child("أدوات سطح المكتب المدمجة (15 أداة · 8 ألوان زجاجية · حفظ تلقائي)"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(p.text_secondary)
-                                .child("تصطف الأدوات تلقائياً على الجهة الفارغة من أيقونات سطح المكتب وتُحفظ مواقعها وأحجامها تلقائياً عند إعادة تشغيل الجهاز."),
+                                .child("أدوات ذكية تظهر على سطح المكتب بانتظام بعيداً عن أيقوناتك، وتُحفظ أماكنها وأحجامها تلقائياً عند إعادة تشغيل الجهاز."),
                         ),
                 )
                 .child(open_all_gads)
@@ -1112,7 +1113,7 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
                                 .text_base()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.text)
-                                .child("أشكال وحركة أيقونات سطح المكتب — Barq Icon Flow"),
+                                .child("تشكيل وتحريك أيقونات سطح المكتب"),
                         )
                         .child(
                             div()
