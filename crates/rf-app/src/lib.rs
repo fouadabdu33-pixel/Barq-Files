@@ -1585,9 +1585,17 @@ pub fn main() {
                 donate::refresh();
                 start_mark("opening the window");
                 let start = if explicit_this_pc {
-                    start
+                    Some(Location::Home)
                 } else {
-                    start.filter(|l| !(*l == Location::Home && workspace::startup_folder(cx.global::<settings::Settings>()).is_some()))
+                    start
+                        .map(|l| {
+                            if matches!(&l, Location::Shell { parsing, .. } if parsing.eq_ignore_ascii_case(rf_win::shellfolder::THIS_PC)) {
+                                Location::Home
+                            } else {
+                                l
+                            }
+                        })
+                        .filter(|l| !(*l == Location::Home && workspace::startup_folder(cx.global::<settings::Settings>()).is_some()))
                 };
                 // (the window is made from a task, as the window layer wants: made inside this start-up callback its first frame stayed
                 // on the screen while the app went on, the sidebar and the list never drawn, until something else made the window paint)

@@ -1672,6 +1672,12 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
     } else {
         parse_launch(&msg)
     };
+    // Always route desktop "This PC" / Explorer-caught This PC directly to Barq Files' Home ("جهاز الكمبيوتر") screen
+    let loc = if matches!(&loc, Location::Shell { parsing, .. } if parsing.eq_ignore_ascii_case(rf_win::shellfolder::THIS_PC)) {
+        Location::Home
+    } else {
+        loc
+    };
     // the folder is read while its window or tab is made: the view takes the reading over (launch_prefetch)
     if let Location::Path(p) = &loc {
         crate::launch_prefetch::start(p);

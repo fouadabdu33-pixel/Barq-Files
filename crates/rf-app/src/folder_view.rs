@@ -11399,7 +11399,40 @@ impl FolderView {
                             )),
                         )
                     })
+                    .when(!shown("recent"), |d| {
+                        let rtl = crate::i18n::is_rtl();
+                        d.child(div().h_2()).child(
+                            h_flex()
+                                .id("recent-show-toggle")
+                                .max_w(px(900.))
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .id("recent-show-btn")
+                                        .px_3()
+                                        .py_1()
+                                        .gap_2()
+                                        .items_center()
+                                        .rounded(theme::RADIUS_SM)
+                                        .bg(p.hover)
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .text_xs()
+                                        .text_color(p.text_secondary)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.pressed).text_color(p.text))
+                                        .child(Icon::new(L::Eye).size(px(14.)).text_color(p.accent))
+                                        .child(if rtl { "إظهار الملفات الأخيرة" } else { "Show recent files" })
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            crate::settings::update(cx, |s| s.home_hidden.retain(|h| h != "recent"));
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    })
                     .when(has_any_recent, |d| {
+                        let rtl = crate::i18n::is_rtl();
                         d.child(div().h_2())
                             .child(
                                 h_flex().max_w(px(900.)).items_center().gap_3().child(
@@ -11412,6 +11445,33 @@ impl FolderView {
                                         .child(section(t!("Son kullanılanlar")))
                                         .child(when_chips)
                                         .child(size_chips),
+                                )
+                                .child(
+                                    h_flex()
+                                        .id("recent-hide-btn")
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .py_0p5()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .rounded(theme::RADIUS_SM)
+                                        .bg(p.hover)
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .text_xs()
+                                        .text_color(p.text_secondary)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.pressed).text_color(p.text))
+                                        .child(Icon::new(L::EyeOff).size(px(12.)).text_color(p.text_secondary))
+                                        .child(if rtl { "إخفاء الأخيرة" } else { "Hide recent" })
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            crate::settings::update(cx, |s| {
+                                                if !s.home_hidden.iter().any(|h| h == "recent") {
+                                                    s.home_hidden.push("recent".to_string());
+                                                }
+                                            });
+                                            cx.notify();
+                                        })),
                                 )
                                 .child(
                                     div()
