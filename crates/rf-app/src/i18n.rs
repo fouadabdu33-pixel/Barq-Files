@@ -283,6 +283,13 @@ pub fn is_tr() -> bool {
     active() == Lang::Tr
 }
 
+pub fn is_rtl() -> bool {
+    match active() {
+        Lang::Other(i) => LOCALES.get(i as usize).is_some_and(|(code, _)| RTL.contains(code)),
+        _ => false,
+    }
+}
+
 static EN: LazyLock<HashMap<&'static str, &'static str>> =
     LazyLock::new(|| crate::i18n_en::EN.iter().copied().collect());
 

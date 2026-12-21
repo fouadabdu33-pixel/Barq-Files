@@ -230,6 +230,114 @@ impl Palette {
         }
     }
 
+    /// Barq Files signature theme: deep midnight navy with electric cyan accent.
+    pub fn barq_midnight() -> Self {
+        Self {
+            window_bg: hexa(0x0B1324, 0.88),
+            titlebar_bg: hexa(0x09101E, 0.0),
+            sidebar_bg: hexa(0x091121, 0.45),
+            content_bg: hexa(0x0F1A2E, 0.86),
+            card_bg: hex(0x13223B),
+            bar_bg: hexa(0x13223B, 0.0),
+            tile_bg: hexa(0x38BDF8, 0.06),
+            tile_hover: hexa(0x38BDF8, 0.12),
+            border: hexa(0x7DD3FC, 0.16),
+            divider: hexa(0x7DD3FC, 0.12),
+            text: hexa(0xF1F5F9, 0.96),
+            text_secondary: hexa(0xCBD5E1, 0.78),
+            text_tertiary: hexa(0x94A3B8, 0.56),
+            accent: hex(0x38BDF8),
+            accent_text: hex(0x04111D),
+            hover: hexa(0x38BDF8, 0.08),
+            pressed: hexa(0x38BDF8, 0.14),
+            selection: hexa(0x38BDF8, 0.16),
+            selection_border: hexa(0x38BDF8, 0.65),
+            tab_active: hexa(0x38BDF8, 0.12),
+            ..Self::dark()
+        }
+    }
+
+    /// Nibras Al-Raed luxury warm obsidian with royal gold accent.
+    pub fn nibras_gold() -> Self {
+        Self {
+            window_bg: hexa(0x14110E, 0.90),
+            titlebar_bg: hexa(0x110E0B, 0.0),
+            sidebar_bg: hexa(0x120F0C, 0.48),
+            content_bg: hexa(0x1C1814, 0.88),
+            card_bg: hex(0x25201A),
+            bar_bg: hexa(0x25201A, 0.0),
+            tile_bg: hexa(0xF59E0B, 0.06),
+            tile_hover: hexa(0xF59E0B, 0.12),
+            border: hexa(0xFCD34D, 0.17),
+            divider: hexa(0xFCD34D, 0.12),
+            text: hexa(0xFAF5EC, 0.96),
+            text_secondary: hexa(0xE2D5C0, 0.76),
+            text_tertiary: hexa(0xB8A68C, 0.56),
+            accent: hex(0xF5B324),
+            accent_text: hex(0x181208),
+            hover: hexa(0xF5B324, 0.08),
+            pressed: hexa(0xF5B324, 0.14),
+            selection: hexa(0xF5B324, 0.16),
+            selection_border: hexa(0xF5B324, 0.65),
+            tab_active: hexa(0xF5B324, 0.12),
+            ..Self::dark()
+        }
+    }
+
+    /// Calm deep emerald slate with fresh emerald accent.
+    pub fn emerald_dark() -> Self {
+        Self {
+            window_bg: hexa(0x091613, 0.90),
+            titlebar_bg: hexa(0x07120F, 0.0),
+            sidebar_bg: hexa(0x081411, 0.48),
+            content_bg: hexa(0x0E201C, 0.88),
+            card_bg: hex(0x132B25),
+            bar_bg: hexa(0x132B25, 0.0),
+            tile_bg: hexa(0x34D399, 0.06),
+            tile_hover: hexa(0x34D399, 0.12),
+            border: hexa(0x6EE7B7, 0.16),
+            divider: hexa(0x6EE7B7, 0.11),
+            text: hexa(0xECFDF5, 0.96),
+            text_secondary: hexa(0xBCE3D4, 0.76),
+            text_tertiary: hexa(0x8BBAA8, 0.56),
+            accent: hex(0x34D399),
+            accent_text: hex(0x051812),
+            hover: hexa(0x34D399, 0.08),
+            pressed: hexa(0x34D399, 0.14),
+            selection: hexa(0x34D399, 0.15),
+            selection_border: hexa(0x34D399, 0.62),
+            tab_active: hexa(0x34D399, 0.11),
+            ..Self::dark()
+        }
+    }
+
+    /// Modern deep amethyst with vibrant royal violet accent.
+    pub fn royal_violet() -> Self {
+        Self {
+            window_bg: hexa(0x130E1F, 0.90),
+            titlebar_bg: hexa(0x100B1B, 0.0),
+            sidebar_bg: hexa(0x110C1D, 0.48),
+            content_bg: hexa(0x1B142C, 0.88),
+            card_bg: hex(0x241B3A),
+            bar_bg: hexa(0x241B3A, 0.0),
+            tile_bg: hexa(0xA78BFA, 0.065),
+            tile_hover: hexa(0xA78BFA, 0.125),
+            border: hexa(0xC4B5FD, 0.17),
+            divider: hexa(0xC4B5FD, 0.12),
+            text: hexa(0xF5F3FF, 0.96),
+            text_secondary: hexa(0xD5CCF5, 0.76),
+            text_tertiary: hexa(0xA79BC9, 0.56),
+            accent: hex(0xA78BFA),
+            accent_text: hex(0x130B24),
+            hover: hexa(0xA78BFA, 0.085),
+            pressed: hexa(0xA78BFA, 0.145),
+            selection: hexa(0xA78BFA, 0.165),
+            selection_border: hexa(0xA78BFA, 0.65),
+            tab_active: hexa(0xA78BFA, 0.12),
+            ..Self::dark()
+        }
+    }
+
     /// The shade of every other row with Settings → "Alternating row colors": a faint wash of the text color, so it shows on any
     /// theme, light, dark or the user's own.
     pub fn stripe(&self) -> Hsla {
@@ -268,6 +376,10 @@ impl Palette {
             crate::settings::ThemePref::Light => Self::light(),
             crate::settings::ThemePref::Dark => Self::dark(),
             crate::settings::ThemePref::Black => Self::black(),
+            crate::settings::ThemePref::BarqMidnight => Self::barq_midnight(),
+            crate::settings::ThemePref::NibrasGold => Self::nibras_gold(),
+            crate::settings::ThemePref::EmeraldDark => Self::emerald_dark(),
+            crate::settings::ThemePref::RoyalViolet => Self::royal_violet(),
             // Linux: the desktop's own setting (KDE, pywal, GNOME: rf_win::accent), since without a settings portal GPUI says light
             #[cfg(target_os = "linux")]
             crate::settings::ThemePref::System => {

@@ -7904,7 +7904,7 @@ impl Workspace {
                 "sb-downloads".into(),
                 L::ArrowDownToLine,
                 crate::downloads_view::ember(),
-                "HyperDownload".into(),
+                (if crate::i18n::is_rtl() { "برق داونلود" } else { "HyperDownload" }).into(),
                 Location::Downloads,
                 cur == Location::Downloads,
                 false,
@@ -8333,7 +8333,7 @@ impl Workspace {
                 L::ArrowDownToLine,
                 // in the accent like the other places' icons (HyperDownload issue 1), not the add-on's own ember
                 p.accent,
-                "HyperDownload".into(),
+                (if crate::i18n::is_rtl() { "برق داونلود" } else { "HyperDownload" }).into(),
                 Location::Downloads,
                 cur == Location::Downloads,
                 false,
@@ -10209,7 +10209,7 @@ impl Render for Workspace {
         self.sidebar_lens = glass_on && !self.sidebar_rail;
         self.sidebar_lens_claimed.set(false);
         self.ensure_side_tree(window, cx);
-        let sidebar = show_sidebar.then(|| self.render_sidebar(&p, cx));
+        let mut sidebar = show_sidebar.then(|| self.render_sidebar(&p, cx));
         self.sidebar_lens = false;
         let plan = crate::glass::lens_plan(
             glass_on,
@@ -10253,7 +10253,8 @@ impl Render for Workspace {
                 .detach();
             }
         }
-        let peek = (peek_wanted || self.rail_peek_closing).then(|| {
+        let sidebar_right = cx.global::<crate::settings::Settings>().sidebar_right;
+        let mut peek = (peek_wanted || self.rail_peek_closing).then(|| {
             self.sidebar_rail = false;
             self.set_tree_peek(true);
             let full = self.render_sidebar(&p, cx);
@@ -10264,15 +10265,14 @@ impl Render for Workspace {
                 .id("rail-peek")
                 .absolute()
                 .top_0()
-                .left_0()
+                .when(!sidebar_right, |d| d.left_0().border_r_1().rounded_r(theme::RADIUS))
+                .when(sidebar_right, |d| d.right_0().border_l_1().rounded_l(theme::RADIUS))
                 .h_full()
                 .w(px(full_w))
                 // (the sidebar inside keeps its full width while the panel's own width moves: nothing in it is laid out anew)
                 .overflow_hidden()
                 .bg(rail_peek_bg_color(glass_on, self.rail_peek_bg.filter(|c| rail_peek_color_matches(*c, p.dark)), p.content_bg))
-                .border_r_1()
                 .border_color(p.border)
-                .rounded_r(theme::RADIUS)
                 .shadow_lg()
                 // the content under it gets no hover, drag or press while it is out (Discord, 2026-11-30: a folder's details card,
                 // the splitter's cursor and a marquee showed through it)
@@ -10284,7 +10284,7 @@ impl Render for Workspace {
                 .child(div().h_full().w(px(full_w)).flex_shrink_0().child(full))
                 // the rail's own handle lies under this panel while it is out: the panel's edge sizes the sidebar too, so a rail made by
                 // dragging can be dragged wide again (a user on Discord, 2026-11-20: "now seems impossible")
-                .child(resize_handle("rail-peek-resize", ResizeSidebar, false));
+                .child(resize_handle("rail-peek-resize", ResizeSidebar, sidebar_right));
             if !crate::settings::animations() {
                 return panel.into_any_element();
             }
@@ -10958,10 +10958,14 @@ impl Render for Workspace {
                         this.set_pane_width(false, w, cx);
                     }))
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeSidebar>, _, cx| {
-                        let w = f32::from(e.event.position.x - e.bounds.left());
+                        let w = if cx.global::<crate::settings::Settings>().sidebar_right {
+                            f32::from(e.bounds.right() - e.event.position.x)
+                        } else {
+                            f32::from(e.event.position.x - e.bounds.left())
+                        };
                         this.set_pane_width(true, w, cx);
                     }))
-                    .children(sidebar.map(|s| {
+                    .when(!sidebar_right, |d| d.children(sidebar.take().map(|s| {
                         div()
                             .id("sidebar-slot")
                             .h_full()
@@ -11017,8 +11021,8 @@ impl Render for Workspace {
                                 }
                             }))
                             // drawn after the list and the preview, so it lies over them
-                            .children(peek.map(|d| deferred(d).with_priority(1)))
-                    }))
+                            .children(peek.take().map(|d| deferred(d).with_priority(1)))
+                    })))
                     .child({
                         let content_card = div()
                             .flex_1()
@@ -11030,9 +11034,20 @@ impl Render for Workspace {
                             .flex_col()
                             // (compact: no margin and no round corners at the right and the bottom, only the edges that face the
                             // sidebar and the bars)
-                            .when(!windows_theme && !compact, |d| d.mr_2().rounded(theme::RADIUS).border_1().border_color(p.border))
-                            .when(left_inset > 0., |d| d.ml_2())
-                            .when(!windows_theme && compact, |d| d.rounded_tl(theme::RADIUS).border_l_1().border_t_1().border_color(p.border))
+                            .when(!windows_theme && !compact, |d| {
+                                if sidebar_right { d.ml_2() } else { d.mr_2() }
+                                    .rounded(theme::RADIUS)
+                                    .border_1()
+                                    .border_color(p.border)
+                            })
+                            .when(left_inset > 0., |d| if sidebar_right { d.mr_2() } else { d.ml_2() })
+                            .when(!windows_theme && compact, |d| {
+                                if sidebar_right {
+                                    d.rounded_tr(theme::RADIUS).border_r_1().border_t_1().border_color(p.border)
+                                } else {
+                                    d.rounded_tl(theme::RADIUS).border_l_1().border_t_1().border_color(p.border)
+                                }
+                            })
                             .children(content_commandbar)
                             .children(filter_strip)
                             // (in the Open / Save dialog, a click in the list is the user's own pick: PickSession::touched)
@@ -11131,6 +11146,58 @@ impl Render for Workspace {
                             content_card.into_any_element()
                         }
                     })
+                    .when(sidebar_right, |d| d.children(sidebar.take().map(|s| {
+                        div()
+                            .id("sidebar-slot")
+                            .h_full()
+                            .relative()
+                            .flex_shrink_0()
+                            .when(windows_theme && !glass_peek, |d| d.border_l_1().border_color(p.divider))
+                            .child(div().h_full().when(glass_peek, |d| d.opacity(0.)).child(s))
+                            .child(resize_handle("sidebar-resize", ResizeSidebar, true))
+                            .on_hover(cx.listener(|this, h: &bool, window, cx| {
+                                if !this.sidebar_rail {
+                                    return;
+                                }
+                                this.rail_hovering = *h;
+                                this.rail_intent.outside();
+                                if !*h {
+                                    if this.rail_peek[0] {
+                                        this.rail_peek[0] = false;
+                                        cx.notify();
+                                    }
+                                    return;
+                                }
+                                if this.rail_peek[0] {
+                                    return;
+                                }
+                                this.rail_intent_look(window.mouse_position(), window, cx);
+                                cx.spawn_in(window, async move |this, cx| {
+                                    loop {
+                                        cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+                                        let go_on = this
+                                            .update_in(cx, |this, window, cx| {
+                                                if !this.sidebar_rail || !this.rail_hovering || this.rail_peek[0] {
+                                                    return false;
+                                                }
+                                                this.rail_intent_look(window.mouse_position(), window, cx);
+                                                !this.rail_peek[0]
+                                            })
+                                            .unwrap_or(false);
+                                        if !go_on {
+                                            break;
+                                        }
+                                    }
+                                })
+                                .detach();
+                            }))
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                                if this.sidebar_rail && this.rail_hovering && !this.rail_peek[0] {
+                                    this.rail_intent_look(ev.position, window, cx);
+                                }
+                            }))
+                            .children(peek.take().map(|d| deferred(d).with_priority(1)))
+                    })))
                 ;
                 let right = v_flex()
                     .flex_1()

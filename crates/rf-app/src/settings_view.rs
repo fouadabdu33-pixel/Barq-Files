@@ -890,38 +890,42 @@ pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<
 pub(crate) fn card_body_marked(p: &Palette, icon: L, title: SharedString, experimental: bool, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
     note_setting(&title, desc.as_deref());
     let marked = title.clone();
-    let row = h_flex()
-        .min_h(px(64.))
-        .px_4()
-        .py_3()
-        .gap_x_4()
-        .gap_y_2()
-        .items_center()
-        .flex_wrap()
+    let rtl = crate::i18n::is_rtl();
+    let icon_el = Icon::new(icon).size(px(18.)).flex_shrink_0().text_color(p.text);
+    let text_col = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_0p5()
+        .when(rtl, |d| d.items_end().text_right())
         .child(
-            // (the picture and the words stay together: it is the control that wraps)
             h_flex()
-                .flex_1()
-                .min_w(px(WORDS_MIN + 34.))
-                .gap_4()
+                .gap_2()
                 .items_center()
-                .child(Icon::new(icon).size(px(18.)).flex_shrink_0().text_color(p.text))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(div().text_sm().child(title.clone()))
-                                .when(experimental, |r| r.child(experimental_pill(p))),
-                        )
-                        .children(desc.map(|d| desc_view(p, &title, d))),
-                ),
+                .when(rtl, |d| d.justify_end())
+                .when(!rtl, |d| {
+                    d.child(div().text_sm().child(title.clone()))
+                        .when(experimental, |r| r.child(experimental_pill(p)))
+                })
+                .when(rtl, |d| {
+                    d.when(experimental, |r| r.child(experimental_pill(p)))
+                        .child(div().text_sm().text_right().child(title.clone()))
+                }),
         )
-        .children(control.map(beside));
+        .children(desc.map(|d| desc_view(p, &title, d)));
+    let words_base = h_flex().flex_1().min_w(px(WORDS_MIN + 34.)).gap_4().items_center();
+    let words_block = if rtl {
+        words_base.justify_end().child(text_col).child(icon_el)
+    } else {
+        words_base.child(icon_el).child(text_col)
+    };
+    let row_base = h_flex().min_h(px(64.)).px_4().py_3().gap_x_4().gap_y_2().items_center().flex_wrap();
+    let row = if rtl {
+        row_base
+            .children(control.map(|c| h_flex().flex_shrink_0().max_w_full().child(c)))
+            .child(words_block)
+    } else {
+        row_base.child(words_block).children(control.map(beside))
+    };
     found_mark(&marked, p, row)
 }
 
@@ -1255,39 +1259,45 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     // owns the lens and takes the lens out when no pane does.
     let lens = lens_owner && crate::glass::shown(crate::look::window::hwnd_of(window));
     // (a category with no sub-page ready yet is not listed: the pages are moved into their places one by one)
+    let rtl = crate::i18n::is_rtl();
     for (i, (cat, icon, label)) in nav::CATS.iter().copied().filter(|c| !nav::subs(c.0).is_empty()).enumerate() {
         let on = cat == at.cat;
+        let nav_icon = Icon::new(icon).size(px(16.)).flex_shrink_0().text_color(if on { p.accent } else { p.text_secondary });
+        let nav_label = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .items_center()
+            .when(rtl, |d| d.justify_end())
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(rtl, |d| d.text_right()).child(crate::i18n::t(label)));
+        let item_base = h_flex()
+            .id(("set-nav", i))
+            .h(px(36.))
+            .when(!strip, |d| d.px_3())
+            .when(strip, |d| {
+                let tip: SharedString = crate::i18n::t(label).into();
+                d.justify_center().tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+            })
+            .gap_3()
+            .items_center()
+            .relative()
+            .rounded(if lens { crate::glass::row_radius(36.) } else { theme::RADIUS_SM })
+            .text_sm()
+            .when(on && !lens, |d| d.bg(p.selection).child(theme::selection_pill(p)))
+            .when(on && lens && crate::glass::lens_phase(crate::look::window::hwnd_of(window), crate::glass::SLOT_SETTINGS) != crate::glass::LensPhase::Rest, |d| {
+                d.child(crate::glass::lens_stand_in(p.dark, 36.))
+            })
+            .when(on && lens, |d| d.child(crate::glass::lens_probe(crate::glass::SLOT_SETTINGS, crate::glass::key_of(&i))))
+            .when(!on, |d| d.hover(|s| s.bg(p.hover)));
+        let item_with_content = if strip {
+            item_base.child(nav_icon)
+        } else if rtl {
+            item_base.child(nav_label).child(nav_icon)
+        } else {
+            item_base.child(nav_icon).child(nav_label)
+        };
         nav = nav.child(
-            h_flex()
-                .id(("set-nav", i))
-                .h(px(36.))
-                .when(!strip, |d| d.px_3())
-                .when(strip, |d| {
-                    let tip: SharedString = crate::i18n::t(label).into();
-                    d.justify_center().tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                })
-                .gap_3()
-                .items_center()
-                .relative()
-                .rounded(if lens { crate::glass::row_radius(36.) } else { theme::RADIUS_SM })
-                .text_sm()
-                .when(on && !lens, |d| d.bg(p.selection).child(theme::selection_pill(p)))
-                .when(on && lens && crate::glass::lens_phase(crate::look::window::hwnd_of(window), crate::glass::SLOT_SETTINGS) != crate::glass::LensPhase::Rest, |d| {
-                    d.child(crate::glass::lens_stand_in(p.dark, 36.))
-                })
-                .when(on && lens, |d| d.child(crate::glass::lens_probe(crate::glass::SLOT_SETTINGS, crate::glass::key_of(&i))))
-                .when(!on, |d| d.hover(|s| s.bg(p.hover)))
-                .child(Icon::new(icon).size(px(16.)).text_color(if on { p.accent } else { p.text_secondary }))
-                .when(!strip, |d| {
-                    // (the pill never shrinks; a long page name gives way, with "…": the Russian pill was cut, a Discord report)
-                    d.child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_2()
-                            .items_center()
-                            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::i18n::t(label))),
-                    )
-                })
+            item_with_content
                 .on_click({
                     let search = search.clone();
                     move |_, window, cx| {
@@ -1642,7 +1652,7 @@ fn sub_card(p: &Palette, i: usize, info: &'static nav::SubInfo) -> AnyElement {
             info.icon,
             title.into(),
             Some(crate::i18n::t(info.blurb).into()),
-            Some(Icon::new(L::ChevronRight).size(px(14.)).text_color(p.text_secondary).into_any_element()),
+            Some(Icon::new(if crate::i18n::is_rtl() { L::ChevronLeft } else { L::ChevronRight }).size(px(14.)).text_color(p.text_secondary).into_any_element()),
         ))
         .into_any_element()
 }
@@ -3332,7 +3342,16 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 "theme",
                 p,
                 s.theme,
-                vec![(ThemePref::System, t!("Sistem ayarını kullan").into()), (ThemePref::Light, crate::i18n::tx("Açık", "Light").into()), (ThemePref::Dark, t!("Koyu").into()), (ThemePref::Black, t!("Siyah (OLED)").into())],
+                vec![
+                    (ThemePref::System, t!("Sistem ayarını kullan").into()),
+                    (ThemePref::Light, crate::i18n::tx("Açık", "Light").into()),
+                    (ThemePref::Dark, t!("Koyu").into()),
+                    (ThemePref::Black, t!("Siyah (OLED)").into()),
+                    (ThemePref::BarqMidnight, t!("برق الليلي (سماوي عميق)").into()),
+                    (ThemePref::NibrasGold, t!("نبراس الذهبي (فخم)").into()),
+                    (ThemePref::EmeraldDark, t!("زمردي هادئ").into()),
+                    (ThemePref::RoyalViolet, t!("بنفسجي عصري").into()),
+                ],
                 |s, v| s.theme = v,
             ),
         )),
@@ -3526,6 +3545,22 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             t!("Sıkışık öğeler"),
             Some(t!("Explorer'ın sıkışık görünümü gibi: ayrıntılar görünümünde satırlar incelir, ızgarada öğeler birbirine ve adlar simgelerine yaklaşır. Her klasörde geçerlidir.")),
             sw("compact-items", p, s.compact_items, |s, v| s.compact_items = v),
+        )),
+        (ag(AppearanceGroup::Sidebar), card(
+            p,
+            L::PanelRight,
+            t!("موضع القائمة الجانبية"),
+            Some(t!("اختر مكان ظهور القائمة الجانبية الرئيسية (سطح المكتب، التنزيلات، الأقراص…) في يمين النافذة أو يسارها")),
+            dropdown(
+                "sidebar-side",
+                p,
+                s.sidebar_right,
+                vec![
+                    (false, t!("جهة اليسار").into()),
+                    (true, t!("جهة اليمين").into()),
+                ],
+                |s, v| s.sidebar_right = v,
+            ),
         )),
         (ag(AppearanceGroup::Sidebar), card(
             p,

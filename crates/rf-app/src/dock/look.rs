@@ -327,6 +327,10 @@ pub fn app_theme(system_dark: bool) -> crate::theme::Palette {
         crate::settings::ThemePref::Light => crate::theme::Palette::light(),
         crate::settings::ThemePref::Dark => crate::theme::Palette::dark(),
         crate::settings::ThemePref::Black => crate::theme::Palette::black(),
+        crate::settings::ThemePref::BarqMidnight => crate::theme::Palette::barq_midnight(),
+        crate::settings::ThemePref::NibrasGold => crate::theme::Palette::nibras_gold(),
+        crate::settings::ThemePref::EmeraldDark => crate::theme::Palette::emerald_dark(),
+        crate::settings::ThemePref::RoyalViolet => crate::theme::Palette::royal_violet(),
         crate::settings::ThemePref::System => {
             if system_dark { crate::theme::Palette::dark() } else { crate::theme::Palette::light() }
         }

@@ -1035,6 +1035,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                         crate::settings::ThemePref::Light => "light",
                         crate::settings::ThemePref::Dark => "dark",
                         crate::settings::ThemePref::Black => "black",
+                        _ => "dark",
                     };
                     let args = ["--theme".to_string(), theme.to_string(), "--lang".to_string(), s.language.code().to_string()];
                     let exe = exe.clone();

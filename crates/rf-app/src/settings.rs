@@ -19,9 +19,34 @@ pub enum ThemePref {
     /// Pure black for OLED screens: black surfaces, white text, no see-through material (issue 45: "A true black background
     /// (#000000). Pure white text (#FFFFFF)").
     Black,
+    /// Barq Files signature deep midnight navy with electric cyan accent.
+    #[serde(rename = "barq_midnight")]
+    BarqMidnight,
+    /// Nibras Al-Raed luxury warm obsidian with royal gold accent.
+    #[serde(rename = "nibras_gold")]
+    NibrasGold,
+    /// Calm deep emerald slate with fresh mint-emerald accent.
+    #[serde(rename = "emerald_dark")]
+    EmeraldDark,
+    /// Modern deep amethyst with vibrant royal violet accent.
+    #[serde(rename = "royal_violet")]
+    RoyalViolet,
 }
 
 impl ThemePref {
+    /// Whether this theme is a fixed dark palette (used by menus, popups, and icon packs).
+    pub fn is_dark_fixed(self) -> bool {
+        matches!(
+            self,
+            ThemePref::Dark
+                | ThemePref::Black
+                | ThemePref::BarqMidnight
+                | ThemePref::NibrasGold
+                | ThemePref::EmeraldDark
+                | ThemePref::RoyalViolet
+        )
+    }
+
     /// The value as settings.toml stores it, which is also what an add-on is given in `--theme`.
     pub fn code(self) -> &'static str {
         match self {
@@ -29,6 +54,10 @@ impl ThemePref {
             ThemePref::Light => "light",
             ThemePref::Dark => "dark",
             ThemePref::Black => "black",
+            ThemePref::BarqMidnight => "barq_midnight",
+            ThemePref::NibrasGold => "nibras_gold",
+            ThemePref::EmeraldDark => "emerald_dark",
+            ThemePref::RoyalViolet => "royal_violet",
         }
     }
 }
@@ -1029,6 +1058,9 @@ pub struct Settings {
     /// top-left of that monitor's work area.
     pub dialog_placement: DialogPlacement,
     pub sidebar_open: bool,
+    /// Place the main sidebar on the right edge of the window instead of the left.
+    #[serde(default)]
+    pub sidebar_right: bool,
     /// The sidebar as a narrow strip of icons (drag it narrow to get there).
     pub sidebar_rail: bool,
     /// Pane widths (drag the pane edge to resize).
@@ -2149,6 +2181,7 @@ impl Default for Settings {
             picker_size: None,
             dialog_placement: DialogPlacement::default(),
             sidebar_open: true,
+            sidebar_right: false,
             sidebar_rail: false,
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             sidebar_text_percent: 0,
@@ -2750,6 +2783,10 @@ pub fn theme_override() -> ThemePref {
         1 => ThemePref::Light,
         2 => ThemePref::Dark,
         3 => ThemePref::Black,
+        4 => ThemePref::BarqMidnight,
+        5 => ThemePref::NibrasGold,
+        6 => ThemePref::EmeraldDark,
+        7 => ThemePref::RoyalViolet,
         _ => ThemePref::System,
     }
 }
@@ -2796,8 +2833,9 @@ pub fn effective_dark() -> bool {
 fn compute_effective_dark() -> bool {
     match theme_override() {
         ThemePref::Light => false,
-        ThemePref::Dark | ThemePref::Black => true,
+        t if t.is_dark_fixed() => true,
         ThemePref::System => rf_win::accent::system_is_dark(),
+        _ => false,
     }
 }
 
@@ -3205,7 +3243,8 @@ impl Settings {
         let wanted_dark = match self.theme {
             ThemePref::System => None,
             ThemePref::Light => Some(false),
-            ThemePref::Dark | ThemePref::Black => Some(true),
+            t if t.is_dark_fixed() => Some(true),
+            _ => None,
         };
         // (Windows' own menus shown by this process: the classic context menu, issue 211)
         rf_win::menu_theme::set_wanted(wanted_dark);
@@ -3218,6 +3257,10 @@ impl Settings {
                 ThemePref::Light => 1,
                 ThemePref::Dark => 2,
                 ThemePref::Black => 3,
+                ThemePref::BarqMidnight => 4,
+                ThemePref::NibrasGold => 5,
+                ThemePref::EmeraldDark => 6,
+                ThemePref::RoyalViolet => 7,
             },
             Ordering::Relaxed,
         );
@@ -3282,8 +3325,9 @@ pub fn apply_component_theme(cx: &mut App) {
     use gpui_kit::component::theme::{Theme, ThemeMode};
     match cx.global::<Settings>().theme {
         ThemePref::Light => Theme::change(ThemeMode::Light, None, cx),
-        ThemePref::Dark | ThemePref::Black => Theme::change(ThemeMode::Dark, None, cx),
+        t if t.is_dark_fixed() => Theme::change(ThemeMode::Dark, None, cx),
         ThemePref::System => Theme::sync_system_appearance(None, cx),
+        _ => Theme::sync_system_appearance(None, cx),
     }
     // The component root paints the theme background under every window; keep it clear so
     // the Mica backdrop shows through (our own surfaces bring their own fills).
