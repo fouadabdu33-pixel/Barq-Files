@@ -1201,7 +1201,8 @@ fn insert_extras(hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU, extra: &
             i += 1;
         }
         for it in &extra {
-            let label = crate::wide::wide(&it.label);
+            let clean: String = it.label.chars().filter(|c| !matches!(*c, '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')).collect();
+            let label = crate::wide::wide(&clean);
             let mut f = MF_BYPOSITION | MF_STRING;
             if !it.enabled {
                 f |= MF_GRAYED;
@@ -1253,7 +1254,8 @@ pub fn show_simple(owner: HWND, screen: (i32, i32), items: &[ExtraItem]) -> Opti
                 let _ = InsertMenuW(hmenu, i as u32, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
                 continue;
             }
-            let label = crate::wide::wide(&it.label);
+            let clean: String = it.label.chars().filter(|c| !matches!(*c, '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')).collect();
+            let label = crate::wide::wide(&clean);
             let mut f = MF_BYPOSITION | MF_STRING;
             if !it.enabled {
                 f |= MF_GRAYED;

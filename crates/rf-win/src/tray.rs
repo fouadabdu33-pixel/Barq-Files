@@ -298,7 +298,15 @@ fn menu(hwnd: HWND) {
     let Some(l) = STATE.with(|s| s.borrow().0.clone()) else { return };
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
-        let ws = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        // Strip Unicode bidi isolates (RLI/LRI/FSI/PDI) that Win32 GDI HMENU draws as visible boxes
+        let ws = |s: &str| -> Vec<u16> {
+            s.chars()
+                .filter(|c| !matches!(*c, '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}'))
+                .collect::<String>()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect()
+        };
         let (a, b, c, d) = (ws(&l.open), ws(&l.new_window), ws(&l.quit), ws(&l.settings));
         let _ = AppendMenuW(m, MF_STRING, 1, PCWSTR(a.as_ptr()));
         // boş etiket: öğe yok (DirectLook'un menüsünde "Yeni pencere" yok)
