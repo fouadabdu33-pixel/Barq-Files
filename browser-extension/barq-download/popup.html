@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>برق داونلود — Barq Download</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 320px;
+      font-family: "Segoe UI", Tahoma, sans-serif;
+      background: #131922;
+      color: #f1f5f9;
+      padding: 16px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .brand img { width: 28px; height: 28px; border-radius: 6px; }
+    .brand h1 { font-size: 15px; font-weight: 700; }
+    .brand p { font-size: 11px; color: #94a3b8; }
+    .status {
+      font-size: 11px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .status.on { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+    .status.off { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+    .card {
+      background: #1c2432;
+      border: 1px solid rgba(186, 230, 253, 0.12);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      padding: 6px 0;
+    }
+    .row + .row { border-top: 1px solid rgba(255, 255, 255, 0.06); }
+    select, button {
+      font-family: inherit;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    select {
+      width: 100%;
+      background: #131922;
+      color: #f1f5f9;
+      border: 1px solid rgba(186, 230, 253, 0.2);
+      padding: 7px 10px;
+      margin: 8px 0 10px;
+    }
+    .primary {
+      width: 100%;
+      background: #38bdf8;
+      color: #08121d;
+      border: none;
+      padding: 9px 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .primary:hover { background: #67c8f9; }
+    .msg {
+      margin-top: 8px;
+      font-size: 12px;
+      text-align: center;
+      color: #34d399;
+      min-height: 16px;
+    }
+    input[type="checkbox"] {
+      width: 17px;
+      height: 17px;
+      accent-color: #38bdf8;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      <img src="icons/icon-48.png" alt="Barq" />
+      <div>
+        <h1>برق داونلود</h1>
+        <p>مدمج مع Barq Files</p>
+      </div>
+    </div>
+    <span id="status" class="status off">جاري الفحص...</span>
+  </div>
+
+  <div class="card">
+    <label class="row">
+      <span>التقاط تحميلات المتصفح تلقائياً</span>
+      <input type="checkbox" id="autoCapture" />
+    </label>
+    <label class="row">
+      <span>زر تحميل الفيديو العائم (مثل IDM)</span>
+      <input type="checkbox" id="videoButton" />
+    </label>
+  </div>
+
+  <div class="card">
+    <div style="font-size: 12px; color: #cbd5e1;">تحميل الفيديو من الصفحة الحالية:</div>
+    <select id="quality">
+      <option value="best">أفضل جودة متاحة (تلقائي)</option>
+      <option value="1080">جودة عالية 1080p HD</option>
+      <option value="720">جودة متوسطة 720p</option>
+      <option value="audio">صوت فقط MP3</option>
+    </select>
+    <button id="downloadPage" class="primary">⚡ تحميل الصفحة / الفيديو الآن</button>
+    <div id="msg" class="msg"></div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

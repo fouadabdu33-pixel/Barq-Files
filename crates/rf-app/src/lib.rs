@@ -28,6 +28,7 @@ mod addons;
 mod addons_page;
 mod hyperdownload;
 mod hd_history;
+mod barq_download;
 mod downloads_view;
 mod archive_dialog;
 mod archive_view;
@@ -1630,6 +1631,7 @@ pub fn main() {
         }
         // Automatically restore saved Barq Desktop Gadgets at startup / Windows boot.
         if !bar_preview && pick.is_none() && !quick_search {
+            barq_download::start_bridge();
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
                 let _ = cx.update(|cx| desktop_gadgets::restore_saved(cx));

@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "برق داونلود — Barq Download",
+  "version": "1.0.0",
+  "description": "التقاط التحميلات والفيديوهات تلقائياً وإرسالها بسرعة فائقة إلى تطبيق Barq Files (تطوير شركة نبراس الرائد)",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "برق داونلود — Barq Download",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "storage",
+    "tabs",
+    "cookies",
+    "notifications"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
