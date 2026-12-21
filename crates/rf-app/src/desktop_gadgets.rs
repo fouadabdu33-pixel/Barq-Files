@@ -1,21 +1,14 @@
 //! Built-in Native Barq Desktop Gadgets (100% self-contained in Rust + GPUI — zero external apps!).
 //!
-//! 10 professional, modern, dark-glass floating desktop widgets:
-//! 1. CPU & RAM Pro Meter (live sparkline)
-//! 2. Digital Clock & Quick Power (Lock / Sleep)
-//! 3. Smart Battery Gauge
-//! 4. Interactive Volume Equalizer (12 clickable bars + Mute)
-//! 5. Disk Space Monitor (C:, D:, E:, ...)
-//! 6. All-in-One Compact HUD Bar
-//! 7. Monthly Arabic Calendar (highlights today)
-//! 8. Live Network Speed Monitor (Download / Upload + sparkline)
-//! 9. Stopwatch & Pomodoro 25m Focus Timer
-//! 10. Quick Notes / Daily Checklist
-//!
-//! Resizing uses GPUI's `window.resize(...)` + immediate `window.refresh()` so every resize is
-//! 100% instantaneous in the exact same frame with zero clipping or flicker!
+//! 14 sleek, draggable, instantly-resizable dark-glass desktop widgets with:
+//! - Smart Auto-Side & Neat Vertical Column Stacking (automatically detects whether desktop icons
+//!   occupy the right or left half of the screen and stacks gadgets neatly on the opposite side!).
+//! - Automatic Persistence (`%APPDATA%\rustyfiles\barq_gadgets.json`): remembers open gadgets,
+//!   exact (x, y) positions, sizes, and theme across restarts and Windows reboots!
+//! - 4 Glass Themes: Cyber Dark (Cyan), Royal Gold (Nibras), Neon Violet, and Emerald Glass.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -26,34 +19,43 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 use rf_core::format;
 use rf_win::icon_flow::{self, SystemMetrics};
+use serde::{Deserialize, Serialize};
 
 use crate::theme;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GadgetKind {
     CpuRam,
     ClockPower,
+    AnalogClock,
     Battery,
     Volume,
     Drives,
-    HudBar,
-    Calendar,
     Network,
+    Weather,
+    Calendar,
     Stopwatch,
     QuickNotes,
+    Uptime,
+    QuickLaunch,
+    HudBar,
 }
 
 impl GadgetKind {
     pub const ALL: &'static [Self] = &[
         Self::CpuRam,
         Self::ClockPower,
+        Self::AnalogClock,
         Self::Battery,
         Self::Volume,
         Self::Drives,
         Self::Network,
+        Self::Weather,
         Self::Calendar,
         Self::Stopwatch,
         Self::QuickNotes,
+        Self::Uptime,
+        Self::QuickLaunch,
         Self::HudBar,
     ];
 
@@ -61,14 +63,18 @@ impl GadgetKind {
         match self {
             Self::CpuRam => "عداد المعالج والذاكرة",
             Self::ClockPower => "الساعة الرقمية والطاقة",
+            Self::AnalogClock => "الساعة الفاخرة والتاريخ",
             Self::Battery => "عداد البطارية الذكي",
             Self::Volume => "متحكم الصوت التفاعلي",
             Self::Drives => "مراقب مساحة الأقراص",
-            Self::HudBar => "شريط الأداء الشامل (HUD)",
-            Self::Calendar => "التقويم الشهري الذكي",
             Self::Network => "مراقب سرعة الإنترنت",
+            Self::Weather => "الطقس المحلي المباشر",
+            Self::Calendar => "التقويم الشهري الذكي",
             Self::Stopwatch => "مؤقت وبومودورو التركيز",
             Self::QuickNotes => "قائمة المهام السريعة",
+            Self::Uptime => "وقت التشغيل والمواصفات",
+            Self::QuickLaunch => "اختصارات النظام السريعة",
+            Self::HudBar => "شريط الأداء الشامل (HUD)",
         }
     }
 
@@ -76,14 +82,18 @@ impl GadgetKind {
         match self {
             Self::CpuRam => "قياس لحظي للمعالج والرام مع رسم بياني حي",
             Self::ClockPower => "ساعة رقمية مع التاريخ وأزرار قفل وسكون فورية",
+            Self::AnalogClock => "تصميم فاخر يعرض الوقت واليوم والتاريخ العربي",
             Self::Battery => "نسبة الشحن وحالة الشاحن بتصميم زجاجي متوهج",
             Self::Volume => "معادل صوت من 12 شريطاً قابلاً للضغط وكتم فوري",
             Self::Drives => "مراقبة المساحة المستخدمة والمتبقية لكل قرص",
-            Self::HudBar => "شريط أفقي مدمج يجمع الساعة والمعالج والبطارية والصوت",
-            Self::Calendar => "تقويم شهري أنيق يبرز تاريخ اليوم بوضوح",
             Self::Network => "سرعة التحميل والرفع اللحظية مع رسم بياني",
+            Self::Weather => "درجة الحرارة والرطوبة والرياح لمدينتك مباشرة",
+            Self::Calendar => "تقويم شهري أنيق يبرز تاريخ اليوم بوضوح",
             Self::Stopwatch => "ساعة إيقاف + مؤقت بومودورو 25 دقيقة للتركيز",
             Self::QuickNotes => "مهام يومية سريعة قابلة للتحديد والإنجاز",
+            Self::Uptime => "مدة تشغيل الجهاز وعدد أنوية المعالج والرام",
+            Self::QuickLaunch => "فتح الحاسبة والمفكرة ومدير المهام والطرفية بضغطة",
+            Self::HudBar => "شريط أفقي مدمج يجمع الساعة والمعالج والبطارية والصوت",
         }
     }
 
@@ -91,14 +101,18 @@ impl GadgetKind {
         match self {
             Self::CpuRam => L::Gauge,
             Self::ClockPower => L::Clock,
+            Self::AnalogClock => L::Clock,
             Self::Battery => L::Zap,
             Self::Volume => L::Volume2,
             Self::Drives => L::HardDrive,
-            Self::HudBar => L::LayoutGrid,
-            Self::Calendar => L::Calendar,
             Self::Network => L::Network,
+            Self::Weather => L::Sparkles,
+            Self::Calendar => L::Calendar,
             Self::Stopwatch => L::Clock,
             Self::QuickNotes => L::FileText,
+            Self::Uptime => L::Monitor,
+            Self::QuickLaunch => L::AppWindow,
+            Self::HudBar => L::LayoutGrid,
         }
     }
 
@@ -106,60 +120,176 @@ impl GadgetKind {
         match self {
             Self::CpuRam => (248.0, 172.0),
             Self::ClockPower => (248.0, 152.0),
+            Self::AnalogClock => (248.0, 140.0),
             Self::Battery => (248.0, 118.0),
             Self::Volume => (248.0, 124.0),
             Self::Drives => (248.0, 198.0),
-            Self::HudBar => (460.0, 58.0),
-            Self::Calendar => (248.0, 224.0),
             Self::Network => (248.0, 148.0),
+            Self::Weather => (248.0, 142.0),
+            Self::Calendar => (248.0, 224.0),
             Self::Stopwatch => (248.0, 148.0),
             Self::QuickNotes => (248.0, 182.0),
-        }
-    }
-
-    fn default_slot(self) -> (f32, f32) {
-        // (offset_from_right, offset_from_top)
-        match self {
-            Self::CpuRam => (20.0, 24.0),
-            Self::ClockPower => (20.0, 208.0),
-            Self::Battery => (20.0, 372.0),
-            Self::Volume => (20.0, 502.0),
-            Self::Drives => (20.0, 638.0),
-            Self::Network => (284.0, 24.0),
-            Self::Calendar => (284.0, 184.0),
-            Self::Stopwatch => (284.0, 420.0),
-            Self::QuickNotes => (284.0, 580.0),
-            Self::HudBar => (0.0, 22.0),
+            Self::Uptime => (248.0, 134.0),
+            Self::QuickLaunch => (248.0, 144.0),
+            Self::HudBar => (460.0, 58.0),
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum GadgetTheme {
+    CyberDark = 0,
+    RoyalGold = 1,
+    NeonViolet = 2,
+    Emerald = 3,
+}
+
+impl GadgetTheme {
+    pub const ALL: &'static [Self] = &[Self::CyberDark, Self::RoyalGold, Self::NeonViolet, Self::Emerald];
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::RoyalGold,
+            2 => Self::NeonViolet,
+            3 => Self::Emerald,
+            _ => Self::CyberDark,
+        }
+    }
+
+    pub fn label_ar(self) -> &'static str {
+        match self {
+            Self::CyberDark => "ليلي سماوي",
+            Self::RoyalGold => "ذهبي ملكي",
+            Self::NeonViolet => "بنفسجي نيون",
+            Self::Emerald => "زمردي هادئ",
+        }
+    }
+
+    fn palette(self) -> (Rgba, Rgba, Hsla) {
+        // (bg, border, primary accent)
+        match self {
+            Self::CyberDark => (gpui_kit::rgba(0x0B1221E8), gpui_kit::rgba(0x38BDF85A), gpui_kit::rgb(0x38BDF8).into()),
+            Self::RoyalGold => (gpui_kit::rgba(0x14110CEB), gpui_kit::rgba(0xF59E0B66), gpui_kit::rgb(0xFBBF24).into()),
+            Self::NeonViolet => (gpui_kit::rgba(0x130D24EB), gpui_kit::rgba(0xA78BFA66), gpui_kit::rgb(0xC084FC).into()),
+            Self::Emerald => (gpui_kit::rgba(0x081B15EB), gpui_kit::rgba(0x34D39966), gpui_kit::rgb(0x34D399).into()),
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Persistence (`%APPDATA%\rustyfiles\barq_gadgets.json`)
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedGadgetItem {
+    kind: GadgetKind,
+    x: i32,
+    y: i32,
+    scale_pct: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedGadgets {
+    theme: GadgetTheme,
+    global_scale_pct: u8,
+    items: Vec<SavedGadgetItem>,
+}
+
+fn persist_path() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("rustyfiles");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join("barq_gadgets.json"))
+}
+
+fn save_state_now() {
+    let Some(path) = persist_path() else { return };
+    let map = OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut items = Vec::with_capacity(map.len());
+    for (&kind, entry) in map.iter() {
+        let (x, y) = icon_flow::get_window_origin(entry.hwnd).unwrap_or((entry.x, entry.y));
+        items.push(SavedGadgetItem { kind, x, y, scale_pct: entry.scale_pct });
+    }
+    let state = PersistedGadgets {
+        theme: current_theme(),
+        global_scale_pct: global_scale_pct(),
+        items,
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&state) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Restores all gadgets that were open before restart/reboot at their exact saved positions & sizes.
+pub fn restore_saved(cx: &mut App) {
+    let Some(path) = persist_path() else { return };
+    let Ok(txt) = std::fs::read_to_string(path) else { return };
+    let Ok(saved) = serde_json::from_str::<PersistedGadgets>(&txt) else { return };
+    CURRENT_THEME.store(saved.theme as u8, Ordering::Relaxed);
+    GLOBAL_SCALE_PCT.store(saved.global_scale_pct.clamp(75, 160), Ordering::Relaxed);
+    for item in saved.items {
+        open_at(item.kind, Some((item.x, item.y)), item.scale_pct.clamp(75, 160), false, cx);
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Global Registry & Smart Auto-Side Stacking
+// -------------------------------------------------------------------------------------------------
+
+struct OpenEntry {
+    handle: AnyWindowHandle,
+    hwnd: isize,
+    x: i32,
+    y: i32,
+    scale_pct: u8,
+    order: u64,
+}
+
 static GLOBAL_SCALE_PCT: AtomicU8 = AtomicU8::new(100);
+static CURRENT_THEME: AtomicU8 = AtomicU8::new(0);
+static NEXT_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static OPEN_GADGETS: LazyLock<Mutex<HashMap<GadgetKind, OpenEntry>>> = LazyLock::new(Default::default);
 
 pub fn global_scale_pct() -> u8 {
     GLOBAL_SCALE_PCT.load(Ordering::Relaxed)
 }
 
-pub fn set_global_scale_pct(pct: u8, cx: &mut App) {
-    let clamped = pct.clamp(75, 160);
-    GLOBAL_SCALE_PCT.store(clamped, Ordering::Relaxed);
-    let entries: Vec<AnyWindowHandle> = OPEN_GADGETS
+pub fn current_theme() -> GadgetTheme {
+    GadgetTheme::from_u8(CURRENT_THEME.load(Ordering::Relaxed))
+}
+
+pub fn set_theme(t: GadgetTheme, cx: &mut App) {
+    CURRENT_THEME.store(t as u8, Ordering::Relaxed);
+    let handles: Vec<AnyWindowHandle> = OPEN_GADGETS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .values()
-        .copied()
+        .map(|e| e.handle)
         .collect();
-    for handle in entries {
+    for h in handles {
+        let _ = h.update(cx, |_, win, _| win.refresh());
+    }
+    save_state_now();
+}
+
+pub fn set_global_scale_pct(pct: u8, cx: &mut App) {
+    let clamped = pct.clamp(75, 160);
+    GLOBAL_SCALE_PCT.store(clamped, Ordering::Relaxed);
+    let handles: Vec<AnyWindowHandle> = OPEN_GADGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .map(|e| e.handle)
+        .collect();
+    for handle in handles {
         let _ = handle.update(cx, |root, win, cx| {
             if let Ok(view) = root.downcast::<GadgetView>() {
                 view.update(cx, |v, cx| v.apply_scale(clamped, win, cx));
             }
         });
     }
+    save_state_now();
 }
-
-static OPEN_GADGETS: LazyLock<Mutex<HashMap<GadgetKind, AnyWindowHandle>>> =
-    LazyLock::new(Default::default);
 
 pub fn is_open(kind: GadgetKind) -> bool {
     OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&kind)
@@ -184,18 +314,101 @@ pub fn open_all(cx: &mut App) {
 pub fn close_all(cx: &mut App) {
     let handles: Vec<AnyWindowHandle> = {
         let mut map = OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner());
-        map.drain().map(|(_, h)| h).collect()
+        map.drain().map(|(_, e)| e.handle).collect()
     };
     for h in handles {
         let _ = h.update(cx, |_, win, _| win.remove_window());
     }
+    save_state_now();
 }
 
 pub fn close(kind: GadgetKind, cx: &mut App) {
-    let handle = OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).remove(&kind);
-    if let Some(h) = handle {
-        let _ = h.update(cx, |_, win, _| win.remove_window());
+    let entry = OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).remove(&kind);
+    if let Some(e) = entry {
+        let _ = e.handle.update(cx, |_, win, _| win.remove_window());
     }
+    save_state_now();
+}
+
+/// Computes the next neat, non-overlapping stacked slot on the FREE side of the desktop
+/// (left side if desktop icons are mostly on the right; right side if icons are mostly on the left!).
+fn compute_neat_slots(kinds: &[(GadgetKind, u8)], screen_w: f32, screen_h: f32, place_left: bool) -> HashMap<GadgetKind, (f32, f32)> {
+    const MARGIN_X: f32 = 20.0;
+    const TOP_Y: f32 = 24.0;
+    const GAP_Y: f32 = 12.0;
+    const GAP_X: f32 = 14.0;
+    let max_y = (screen_h - 92.0).max(320.0);
+
+    let mut out = HashMap::new();
+    let mut col = 0usize;
+    let mut cur_y = TOP_Y;
+    let mut col_w = 248.0_f32;
+
+    for &(kind, scale_pct) in kinds {
+        let sc = scale_pct as f32 / 100.0;
+        let (bw, bh) = kind.base_size();
+        let (w, h) = ((bw * sc).round(), (bh * sc).round());
+
+        if kind == GadgetKind::HudBar {
+            let hx = ((screen_w - w) / 2.0).max(MARGIN_X);
+            out.insert(kind, (hx, 18.0));
+            continue;
+        }
+
+        if cur_y + h > max_y && cur_y > TOP_Y {
+            col += 1;
+            cur_y = TOP_Y;
+        }
+        col_w = col_w.max(w);
+        let x = if place_left {
+            MARGIN_X + col as f32 * (col_w + GAP_X)
+        } else {
+            (screen_w - MARGIN_X - w - col as f32 * (col_w + GAP_X)).max(MARGIN_X)
+        };
+        out.insert(kind, (x, cur_y));
+        cur_y += h + GAP_Y;
+    }
+    out
+}
+
+/// Re-aligns ALL currently open gadgets into neat vertical columns on the free side of the desktop.
+pub fn auto_arrange_all(cx: &mut App) {
+    let (screen_w, screen_h) = cx
+        .primary_display()
+        .map(|d| (f32::from(d.bounds().size.width), f32::from(d.bounds().size.height)))
+        .unwrap_or((1920.0, 1080.0));
+    let place_left = icon_flow::preferred_gadget_side_is_left();
+    let dpr = cx
+        .primary_display()
+        .map(|_| 1.0_f32)
+        .unwrap_or(1.0);
+    let _ = dpr;
+
+    let mut ordered: Vec<(GadgetKind, u8, u64, isize, AnyWindowHandle)> = {
+        let map = OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner());
+        map.iter()
+            .map(|(&k, e)| (k, e.scale_pct, e.order, e.hwnd, e.handle))
+            .collect()
+    };
+    ordered.sort_by_key(|x| x.2);
+    let list: Vec<(GadgetKind, u8)> = ordered.iter().map(|x| (x.0, x.1)).collect();
+    let slots = compute_neat_slots(&list, screen_w, screen_h, place_left);
+
+    for (kind, _, _, hwnd, handle) in ordered {
+        if let Some(&(lx, ly)) = slots.get(&kind) {
+            let scale = handle
+                .update(cx, |_, win, _| win.scale_factor())
+                .unwrap_or(1.0);
+            let px_x = (lx * scale).round() as i32;
+            let px_y = (ly * scale).round() as i32;
+            icon_flow::set_window_origin(hwnd, px_x, px_y);
+            if let Some(e) = OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&kind) {
+                e.x = px_x;
+                e.y = px_y;
+            }
+        }
+    }
+    save_state_now();
 }
 
 pub fn open(kind: GadgetKind, cx: &mut App) {
@@ -203,22 +416,45 @@ pub fn open(kind: GadgetKind, cx: &mut App) {
         return;
     }
     let scale_pct = global_scale_pct();
+    open_at(kind, None, scale_pct, true, cx);
+}
+
+fn open_at(kind: GadgetKind, saved_phys_pos: Option<(i32, i32)>, scale_pct: u8, persist: bool, cx: &mut App) {
+    if is_open(kind) {
+        return;
+    }
     let sc = scale_pct as f32 / 100.0;
     let (bw, bh) = kind.base_size();
     let (w, h) = ((bw * sc).round(), (bh * sc).round());
-    let (off_r, off_y) = kind.default_slot();
-    let display = cx.primary_display().map(|d| d.bounds());
-    let origin = match display {
-        Some(d) => {
-            if kind == GadgetKind::HudBar {
-                point(d.origin.x + (d.size.width - px(w)) / 2.0, d.origin.y + px(off_y))
-            } else {
-                point(d.origin.x + d.size.width - px(w) - px(off_r), d.origin.y + px(off_y))
-            }
-        }
-        None => point(px(120.0), px(off_y)),
+
+    let (screen_w, screen_h, origin_x, origin_y) = cx
+        .primary_display()
+        .map(|d| {
+            let b = d.bounds();
+            (f32::from(b.size.width), f32::from(b.size.height), f32::from(b.origin.x), f32::from(b.origin.y))
+        })
+        .unwrap_or((1920.0, 1080.0, 0.0, 0.0));
+
+    let logical_pos = if saved_phys_pos.is_some() {
+        // Temporary logical origin; we immediately place at exact saved physical (x, y) once HWND exists.
+        (origin_x + 20.0, origin_y + 24.0)
+    } else {
+        let place_left = icon_flow::preferred_gadget_side_is_left();
+        let mut existing: Vec<(GadgetKind, u8, u64)> = OPEN_GADGETS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(&k, e)| (k, e.scale_pct, e.order))
+            .collect();
+        existing.sort_by_key(|x| x.2);
+        let mut list: Vec<(GadgetKind, u8)> = existing.into_iter().map(|x| (x.0, x.1)).collect();
+        list.push((kind, scale_pct));
+        let slots = compute_neat_slots(&list, screen_w, screen_h, place_left);
+        let (sx, sy) = slots.get(&kind).copied().unwrap_or((20.0, 24.0));
+        (origin_x + sx, origin_y + sy)
     };
-    let bounds = Bounds::new(origin, size(px(w), px(h)));
+
+    let bounds = Bounds::new(point(px(logical_pos.0), px(logical_pos.1)), size(px(w), px(h)));
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -234,14 +470,77 @@ pub fn open(kind: GadgetKind, cx: &mut App) {
         window.set_window_title(kind.title_ar());
         let hwnd = crate::look::window::hwnd_of(window);
         icon_flow::make_gadget_window_tool(hwnd);
+        if let Some((px_x, px_y)) = saved_phys_pos {
+            icon_flow::set_window_origin(hwnd, px_x, px_y);
+        }
+        let (final_x, final_y) = icon_flow::get_window_origin(hwnd).unwrap_or((logical_pos.0 as i32, logical_pos.1 as i32));
         let handle = window.window_handle();
-        OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).insert(kind, handle);
+        let order = NEXT_ORDER.fetch_add(1, Ordering::Relaxed);
+        OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            kind,
+            OpenEntry { handle, hwnd, x: final_x, y: final_y, scale_pct, order },
+        );
         cx.new(|cx| GadgetView::new(kind, hwnd, scale_pct, cx))
     });
     if let Err(e) = res {
         log::error!("barq gadget open ({kind:?}): {e:#}");
+    } else if persist {
+        save_state_now();
     }
 }
+
+// -------------------------------------------------------------------------------------------------
+// Weather Background Fetcher (graceful, zero API key)
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct WeatherInfo {
+    city: String,
+    temp_c: String,
+    feels_c: String,
+    humidity: String,
+    wind_kmh: String,
+    desc: String,
+}
+
+fn fetch_weather_once() -> Option<WeatherInfo> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(6)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut resp = agent
+        .get("https://wttr.in/?format=j1&lang=ar")
+        .header("User-Agent", "BarqFiles/1.0")
+        .call()
+        .ok()?;
+    if resp.status() != 200 {
+        return None;
+    }
+    let body = resp.body_mut().read_to_string().ok()?;
+    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let cur = v.get("current_condition")?.get(0)?;
+    let area = v.get("nearest_area")?.get(0);
+    let city = area
+        .and_then(|a| a.get("areaName")?.get(0)?.get("value")?.as_str())
+        .unwrap_or("موقعك الحالي")
+        .to_string();
+    let temp_c = cur.get("temp_C")?.as_str()?.to_string();
+    let feels_c = cur.get("FeelsLikeC").and_then(|x| x.as_str()).unwrap_or(&temp_c).to_string();
+    let humidity = cur.get("humidity").and_then(|x| x.as_str()).unwrap_or("--").to_string();
+    let wind_kmh = cur.get("windspeedKmph").and_then(|x| x.as_str()).unwrap_or("--").to_string();
+    let desc = cur
+        .get("lang_ar")
+        .and_then(|a| a.get(0)?.get("value")?.as_str())
+        .or_else(|| cur.get("weatherDesc").and_then(|a| a.get(0)?.get("value")?.as_str()))
+        .unwrap_or("صحو")
+        .to_string();
+    Some(WeatherInfo { city, temp_c, feels_c, humidity, wind_kmh, desc })
+}
+
+// -------------------------------------------------------------------------------------------------
+// Gadget View
+// -------------------------------------------------------------------------------------------------
 
 struct DragState {
     start_cursor: (i32, i32),
@@ -256,12 +555,11 @@ struct GadgetView {
     metrics: SystemMetrics,
     cpu_history: Vec<u8>,
     net_history: Vec<u64>,
-    // Stopwatch / Pomodoro state
     timer_running: bool,
     timer_pomodoro: bool,
     timer_secs: u64,
-    // Quick notes checklist
     notes: Vec<(String, bool)>,
+    weather: Option<WeatherInfo>,
 }
 
 impl Drop for GadgetView {
@@ -273,6 +571,16 @@ impl Drop for GadgetView {
 impl GadgetView {
     fn new(kind: GadgetKind, hwnd: isize, scale_pct: u8, cx: &mut Context<Self>) -> Self {
         let initial = icon_flow::read_system_metrics();
+        if kind == GadgetKind::Weather {
+            cx.spawn(async move |this, cx| {
+                let info = cx.background_executor().spawn(async move { fetch_weather_once() }).await;
+                let _ = this.update(cx, |v: &mut GadgetView, cx| {
+                    v.weather = info;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -326,6 +634,7 @@ impl GadgetView {
                 ("النسخ الاحتياطي للملفات المهمة".into(), false),
                 ("استراحة قصيرة للعين".into(), false),
             ],
+            weather: None,
         }
     }
 
@@ -333,16 +642,16 @@ impl GadgetView {
         self.scale_pct as f32 / 100.0
     }
 
-    /// Instantaneous, zero-lag resize: calls GPUI's `window.resize(...)` directly so the window,
-    /// swapchain, and inner layout all update in the EXACT same frame with zero clipping!
     fn apply_scale(&mut self, next_pct: u8, window: &mut Window, cx: &mut Context<Self>) {
         let clamped = next_pct.clamp(75, 160);
         self.scale_pct = clamped;
         let sc = clamped as f32 / 100.0;
         let (bw, bh) = self.kind.base_size();
-        let new_w = (bw * sc).round();
-        let new_h = (bh * sc).round();
-        window.resize(size(px(new_w), px(new_h)));
+        window.resize(size(px((bw * sc).round()), px((bh * sc).round())));
+        if let Some(e) = OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&self.kind) {
+            e.scale_pct = clamped;
+        }
+        save_state_now();
         window.refresh();
         cx.notify();
     }
@@ -366,7 +675,15 @@ impl GadgetView {
     }
 
     fn end_drag(&mut self) {
-        self.drag = None;
+        if self.drag.take().is_some() {
+            if let Some((nx, ny)) = icon_flow::get_window_origin(self.hwnd) {
+                if let Some(e) = OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&self.kind) {
+                    e.x = nx;
+                    e.y = ny;
+                }
+            }
+            save_state_now();
+        }
     }
 
     fn header(&self, title: &'static str, accent: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -410,30 +727,27 @@ impl GadgetView {
                     .text_ellipsis()
                     .child(title),
             )
-            .child(
-                mini_btn(("gad-sm", kind as usize), "−", gpui_kit::rgba(0x38BDF844).into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_scale(cur_pct.saturating_sub(15), window, cx);
-                    })),
-            )
-            .child(
-                mini_btn(("gad-lg", kind as usize), "+", gpui_kit::rgba(0x38BDF844).into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_scale(cur_pct.saturating_add(15), window, cx);
-                    })),
-            )
-            .child(
-                mini_btn(("gad-x", kind as usize), "×", gpui_kit::rgba(0xEF444455).into())
-                    .on_click(move |_, window, _| {
-                        OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).remove(&kind);
-                        window.remove_window();
-                    }),
-            )
+            .child(mini_btn(("gad-sm", kind as usize), "−", accent.opacity(0.32)).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.apply_scale(cur_pct.saturating_sub(15), window, cx);
+                },
+            )))
+            .child(mini_btn(("gad-lg", kind as usize), "+", accent.opacity(0.32)).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.apply_scale(cur_pct.saturating_add(15), window, cx);
+                },
+            )))
+            .child(mini_btn(("gad-x", kind as usize), "×", gpui_kit::rgba(0xEF444455).into()).on_click(
+                move |_, window, _| {
+                    OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).remove(&kind);
+                    save_state_now();
+                    window.remove_window();
+                },
+            ))
     }
 
-    fn render_cpu_ram(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_cpu_ram(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let sc = self.sc();
-        let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
         let violet: Hsla = gpui_kit::rgb(0xA78BFA).into();
         let m = &self.metrics;
 
@@ -473,27 +787,22 @@ impl GadgetView {
             .items_end()
             .children(self.cpu_history.iter().map(|&v| {
                 let h = (28.0 * sc * (v as f32 / 100.0)).max(3.0);
-                div()
-                    .flex_1()
-                    .h(px(h))
-                    .rounded(px(2.))
-                    .bg(cyan.opacity(0.35 + 0.65 * (v as f32 / 100.0)))
+                div().flex_1().h(px(h)).rounded(px(2.)).bg(accent.opacity(0.35 + 0.65 * (v as f32 / 100.0)))
             }));
 
         v_flex()
             .size_full()
             .p(px(12. * sc))
             .justify_between()
-            .child(self.header("المعالج والذاكرة", cyan, cx))
-            .child(gauge("المعالج CPU", m.cpu_pct, String::new(), cyan))
+            .child(self.header("المعالج والذاكرة", accent, cx))
+            .child(gauge("المعالج CPU", m.cpu_pct, String::new(), accent))
             .child(gauge("الذاكرة RAM", m.ram_pct, format!("{:.1}/{:.0} GB", m.ram_used_gb, m.ram_total_gb), violet))
             .child(spark)
             .into_any_element()
     }
 
-    fn render_clock_power(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_clock_power(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let sc = self.sc();
-        let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
         let amber: Hsla = gpui_kit::rgb(0xF59E0B).into();
         let now = chrono::Local::now();
         let time_str = now.format("%I:%M:%S %p").to_string();
@@ -525,32 +834,69 @@ impl GadgetView {
             .size_full()
             .p(px(12. * sc))
             .justify_between()
-            .child(self.header("الساعة والطاقة", cyan, cx))
+            .child(self.header("الساعة والطاقة", accent, cx))
             .child(
                 v_flex()
                     .w_full()
                     .items_center()
                     .gap(px(2. * sc))
-                    .child(
-                        div()
-                            .text_size(px(23. * sc))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(gpui_kit::rgb(0xF8FAFC))
-                            .child(time_str),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11. * sc))
-                            .text_color(gpui_kit::rgba(0x94A3B8EE))
-                            .child(date_str),
-                    ),
+                    .child(div().text_size(px(23. * sc)).font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(time_str))
+                    .child(div().text_size(px(11. * sc)).text_color(gpui_kit::rgba(0x94A3B8EE)).child(date_str)),
             )
             .child(
                 h_flex()
                     .w_full()
                     .gap(px(8. * sc))
-                    .child(pbtn("gad-lock", "قفل الشاشة", cyan, icon_flow::lock_workstation))
+                    .child(pbtn("gad-lock", "قفل الشاشة", accent, icon_flow::lock_workstation))
                     .child(pbtn("gad-sleep", "سكون", amber, icon_flow::sleep_workstation)),
+            )
+            .into_any_element()
+    }
+
+    fn render_analog_clock(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
+        let now = chrono::Local::now();
+        let days = ["الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"];
+        let months = [
+            "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+            "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
+        ];
+        let day_ar = days[now.weekday().num_days_from_monday() as usize % 7];
+        let mon_ar = months[(now.month() as usize).saturating_sub(1).min(11)];
+        let hm = now.format("%I:%M").to_string();
+        let sec = now.format("%S").to_string();
+        let ampm = if now.format("%p").to_string() == "AM" { "صباحاً" } else { "مساءً" };
+
+        v_flex()
+            .size_full()
+            .p(px(12. * sc))
+            .justify_between()
+            .child(self.header("الساعة الفاخرة", accent, cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_center()
+                    .items_baseline()
+                    .gap(px(6. * sc))
+                    .child(div().text_size(px(34. * sc)).font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(hm))
+                    .child(
+                        v_flex()
+                            .items_start()
+                            .child(div().text_size(px(13. * sc)).font_weight(FontWeight::BOLD).text_color(accent).child(sec))
+                            .child(div().text_size(px(10. * sc)).text_color(gpui_kit::rgba(0xCBD5E1DD)).child(ampm)),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(px(4. * sc))
+                    .rounded(px(6.))
+                    .bg(accent.opacity(0.14))
+                    .text_center()
+                    .text_size(px(11. * sc))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent)
+                    .child(format!("{day_ar} · {} {mon_ar} {}", now.day(), now.year())),
             )
             .into_any_element()
     }
@@ -593,33 +939,19 @@ impl GadgetView {
                             .border_2()
                             .border_color(col.opacity(0.75))
                             .bg(gpui_kit::rgba(0x00000044))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded(px(4.))
-                                    .bg(col)
-                                    .w(relative((pct as f32 / 100.0).max(0.05))),
-                            ),
+                            .child(div().h_full().rounded(px(4.)).bg(col).w(relative((pct as f32 / 100.0).max(0.05)))),
                     )
                     .child(div().text_size(px(19. * sc)).font_weight(FontWeight::BOLD).text_color(col).child(format!("{pct}%"))),
             )
-            .child(
-                div()
-                    .w_full()
-                    .text_center()
-                    .text_size(px(11. * sc))
-                    .text_color(gpui_kit::rgba(0xCBD5E1EE))
-                    .child(status),
-            )
+            .child(div().w_full().text_center().text_size(px(11. * sc)).text_color(gpui_kit::rgba(0xCBD5E1EE)).child(status))
             .into_any_element()
     }
 
-    fn render_volume(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_volume(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let sc = self.sc();
-        let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
         let muted = self.metrics.volume_muted;
         let pct = self.metrics.volume_pct;
-        let col: Hsla = if muted { gpui_kit::rgb(0xEF4444).into() } else { cyan };
+        let col: Hsla = if muted { gpui_kit::rgb(0xEF4444).into() } else { accent };
 
         let mut eq = h_flex().w_full().h(px(36. * sc)).gap(px(4.)).items_end();
         for i in 1..=12u8 {
@@ -685,9 +1017,8 @@ impl GadgetView {
             .into_any_element()
     }
 
-    fn render_drives(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_drives(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let sc = self.sc();
-        let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
         let mut rows = v_flex().w_full().flex_1().justify_around();
         for d in &self.metrics.drives {
             let col: Hsla = if d.used_pct >= 88 {
@@ -695,7 +1026,7 @@ impl GadgetView {
             } else if d.used_pct >= 72 {
                 gpui_kit::rgb(0xF59E0B).into()
             } else {
-                cyan
+                accent
             };
             rows = rows.child(
                 v_flex()
@@ -725,7 +1056,7 @@ impl GadgetView {
             .size_full()
             .p(px(12. * sc))
             .gap(px(6. * sc))
-            .child(self.header("مساحة الأقراص", cyan, cx))
+            .child(self.header("مساحة الأقراص", accent, cx))
             .child(rows)
             .into_any_element()
     }
@@ -746,11 +1077,7 @@ impl GadgetView {
             .items_end()
             .children(self.net_history.iter().map(|&v| {
                 let frac = (v as f32 / max_v).clamp(0.08, 1.0);
-                div()
-                    .flex_1()
-                    .h(px((32.0 * sc * frac).max(3.0)))
-                    .rounded(px(2.))
-                    .bg(green.opacity(0.35 + 0.65 * frac))
+                div().flex_1().h(px((32.0 * sc * frac).max(3.0))).rounded(px(2.)).bg(green.opacity(0.35 + 0.65 * frac))
             }));
 
         v_flex()
@@ -791,9 +1118,58 @@ impl GadgetView {
             .into_any_element()
     }
 
-    fn render_calendar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_weather(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let sc = self.sc();
-        let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
+        let body = match &self.weather {
+            Some(w) => v_flex()
+                .w_full()
+                .flex_1()
+                .justify_around()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_size(px(28. * sc)).font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(format!("{}°C", w.temp_c)))
+                        .child(
+                            v_flex()
+                                .items_end()
+                                .child(div().text_size(px(11.5 * sc)).font_weight(FontWeight::SEMIBOLD).text_color(accent).child(w.city.clone()))
+                                .child(div().text_size(px(10.5 * sc)).text_color(gpui_kit::rgba(0xCBD5E1EE)).child(w.desc.clone())),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .px(px(6. * sc))
+                        .py(px(4. * sc))
+                        .rounded(px(6.))
+                        .bg(gpui_kit::rgba(0xFFFFFF10))
+                        .text_size(px(10. * sc))
+                        .text_color(gpui_kit::rgba(0xCBD5E1DD))
+                        .child(format!("الإحساس: {}°", w.feels_c))
+                        .child(format!("الرطوبة: {}%", w.humidity))
+                        .child(format!("الرياح: {} كم/س", w.wind_kmh)),
+                ),
+            None => v_flex()
+                .w_full()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(div().text_size(px(11. * sc)).text_color(gpui_kit::rgba(0x94A3B8DD)).child("جارٍ جلب حالة الطقس…")),
+        };
+        v_flex()
+            .size_full()
+            .p(px(12. * sc))
+            .gap(px(6. * sc))
+            .child(self.header("الطقس المحلي", accent, cx))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_calendar(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
         let today = chrono::Local::now().date_naive();
         let month_names = [
             "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
@@ -809,21 +1185,12 @@ impl GadgetView {
             NaiveDate::from_ymd_opt(today.year(), today.month() + 1, 1).unwrap_or(today)
         };
         let days_in_month = (next_m - first).num_days().max(28) as u32;
-        // Sunday = 0 .. Saturday = 6
         let start_wd = first.weekday().num_days_from_sunday() as usize;
 
         let day_hdr = ["أح", "اث", "ثل", "أر", "خم", "جم", "سب"];
         let mut hdr_row = h_flex().w_full().justify_between();
         for d in day_hdr {
-            hdr_row = hdr_row.child(
-                div()
-                    .flex_1()
-                    .text_center()
-                    .text_size(px(9.5 * sc))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cyan.opacity(0.85))
-                    .child(d),
-            );
+            hdr_row = hdr_row.child(div().flex_1().text_center().text_size(px(9.5 * sc)).font_weight(FontWeight::SEMIBOLD).text_color(accent.opacity(0.9)).child(d));
         }
 
         let mut cells: Vec<Option<u32>> = vec![None; start_wd];
@@ -847,14 +1214,10 @@ impl GadgetView {
                         .items_center()
                         .justify_center()
                         .rounded(px(5.))
-                        .bg(if is_today { cyan } else { gpui_kit::rgba(0x00000000).into() })
+                        .bg(if is_today { accent } else { gpui_kit::rgba(0x00000000).into() })
                         .text_size(px(10. * sc))
                         .font_weight(if is_today { FontWeight::BOLD } else { FontWeight::NORMAL })
-                        .text_color(if is_today {
-                            gpui_kit::rgb(0x0B1221)
-                        } else {
-                            gpui_kit::rgba(0xE2E8F0DD)
-                        })
+                        .text_color(if is_today { gpui_kit::rgb(0x0B1221) } else { gpui_kit::rgba(0xE2E8F0DD) })
                         .child(cell.map(|d| d.to_string()).unwrap_or_default()),
                 );
             }
@@ -865,16 +1228,15 @@ impl GadgetView {
             .size_full()
             .p(px(12. * sc))
             .gap(px(5. * sc))
-            .child(self.header("التقويم", cyan, cx))
+            .child(self.header("التقويم", accent, cx))
             .child(div().w_full().text_center().text_size(px(12. * sc)).font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(month_lbl))
             .child(hdr_row)
             .child(grid)
             .into_any_element()
     }
 
-    fn render_stopwatch(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_stopwatch(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let sc = self.sc();
-        let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
         let green: Hsla = gpui_kit::rgb(0x30D158).into();
         let amber: Hsla = gpui_kit::rgb(0xF59E0B).into();
         let mins = self.timer_secs / 60;
@@ -907,7 +1269,7 @@ impl GadgetView {
             .size_full()
             .p(px(12. * sc))
             .justify_between()
-            .child(self.header("المؤقت وبومودورو", cyan, cx))
+            .child(self.header("المؤقت وبومودورو", accent, cx))
             .child(
                 v_flex()
                     .w_full()
@@ -920,31 +1282,22 @@ impl GadgetView {
                 h_flex()
                     .w_full()
                     .gap(px(6. * sc))
-                    .child(
-                        btn("gad-sw-go", if self.timer_running { "إيقاف" } else { "ابدأ" }, green)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.timer_running = !this.timer_running;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        btn("gad-sw-pom", "بومودورو", amber)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.timer_pomodoro = true;
-                                this.timer_secs = 25 * 60;
-                                this.timer_running = true;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        btn("gad-sw-rst", "تصفير", cyan)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.timer_running = false;
-                                this.timer_pomodoro = false;
-                                this.timer_secs = 0;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(btn("gad-sw-go", if self.timer_running { "إيقاف" } else { "ابدأ" }, green).on_click(cx.listener(|this, _, _, cx| {
+                        this.timer_running = !this.timer_running;
+                        cx.notify();
+                    })))
+                    .child(btn("gad-sw-pom", "بومودورو", amber).on_click(cx.listener(|this, _, _, cx| {
+                        this.timer_pomodoro = true;
+                        this.timer_secs = 25 * 60;
+                        this.timer_running = true;
+                        cx.notify();
+                    })))
+                    .child(btn("gad-sw-rst", "تصفير", accent).on_click(cx.listener(|this, _, _, cx| {
+                        this.timer_running = false;
+                        this.timer_pomodoro = false;
+                        this.timer_secs = 0;
+                        cx.notify();
+                    }))),
             )
             .into_any_element()
     }
@@ -1014,9 +1367,104 @@ impl GadgetView {
             .into_any_element()
     }
 
-    fn render_hud_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_uptime(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let sc = self.sc();
-        let cyan: Hsla = gpui_kit::rgb(0x38BDF8).into();
+        let secs = icon_flow::system_uptime_secs();
+        let days = secs / 86400;
+        let hrs = (secs % 86400) / 3600;
+        let mins = (secs % 3600) / 60;
+        let rem_s = secs % 60;
+        let up_str = if days > 0 {
+            format!("{days}ي · {hrs:02}:{mins:02}:{rem_s:02}")
+        } else {
+            format!("{hrs:02}:{mins:02}:{rem_s:02}")
+        };
+        let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
+        let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
+
+        v_flex()
+            .size_full()
+            .p(px(12. * sc))
+            .justify_between()
+            .child(self.header("وقت التشغيل والجهاز", accent, cx))
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_size(px(21. * sc))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(accent)
+                    .child(up_str),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .px(px(8. * sc))
+                    .py(px(5. * sc))
+                    .rounded(px(6.))
+                    .bg(gpui_kit::rgba(0xFFFFFF10))
+                    .text_size(px(10. * sc))
+                    .text_color(gpui_kit::rgba(0xCBD5E1EE))
+                    .child(format!("الجهاز: {host}"))
+                    .child(format!("{cores} نواة · {:.0} GB", self.metrics.ram_total_gb)),
+            )
+            .into_any_element()
+    }
+
+    fn render_quick_launch(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
+        let items: [(&'static str, &'static str, &'static str); 6] = [
+            ("gad-ql-calc", "الحاسبة", "calc"),
+            ("gad-ql-note", "المفكرة", "notepad"),
+            ("gad-ql-task", "مدير المهام", "taskmgr"),
+            ("gad-ql-ps", "الطرفية", "powershell"),
+            ("gad-ql-set", "إعدادات ويندوز", "settings"),
+            ("gad-ql-lock", "قفل الشاشة", "lock"),
+        ];
+
+        let mut grid = h_flex().w_full().flex_1().flex_wrap().gap(px(6. * sc)).items_center().justify_between();
+        for (id, lbl, cmd) in items {
+            grid = grid.child(
+                div()
+                    .id(id)
+                    .w(px(106. * sc))
+                    .h(px(28. * sc))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .bg(accent.opacity(0.14))
+                    .border_1()
+                    .border_color(accent.opacity(0.35))
+                    .text_size(px(10.5 * sc))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(gpui_kit::rgb(0xF8FAFC))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(accent.opacity(0.30)))
+                    .child(lbl)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, _| {
+                        if cmd == "lock" {
+                            icon_flow::lock_workstation();
+                        } else {
+                            icon_flow::launch_system_tool(cmd);
+                        }
+                    }),
+            );
+        }
+
+        v_flex()
+            .size_full()
+            .p(px(12. * sc))
+            .gap(px(8. * sc))
+            .child(self.header("اختصارات سريعة", accent, cx))
+            .child(grid)
+            .into_any_element()
+    }
+
+    fn render_hud_bar(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let sc = self.sc();
         let green: Hsla = gpui_kit::rgb(0x30D158).into();
         let violet: Hsla = gpui_kit::rgb(0xA78BFA).into();
         let m = &self.metrics;
@@ -1057,19 +1505,20 @@ impl GadgetView {
             .gap(px(10. * sc))
             .items_center()
             .child(div().text_size(px(12. * sc)).font_weight(FontWeight::BOLD).text_color(gpui_kit::rgb(0xF8FAFC)).child(now))
-            .child(chip("CPU", format!("{}%", m.cpu_pct), cyan))
+            .child(chip("CPU", format!("{}%", m.cpu_pct), accent))
             .child(chip("RAM", format!("{}%", m.ram_pct), violet))
             .child(chip("BAT", format!("{}%", if m.battery_present { m.battery_pct } else { 100 }), green))
-            .child(chip("VOL", if m.volume_muted { "×".into() } else { format!("{}%", m.volume_pct) }, cyan))
+            .child(chip("VOL", if m.volume_muted { "×".into() } else { format!("{}%", m.volume_pct) }, accent))
             .child(div().flex_1())
-            .child(mini("gad-hud-sm", "−", gpui_kit::rgba(0x38BDF844).into()).on_click(cx.listener(move |this, _, window, cx| {
+            .child(mini("gad-hud-sm", "−", accent.opacity(0.32)).on_click(cx.listener(move |this, _, window, cx| {
                 this.apply_scale(cur_pct.saturating_sub(15), window, cx);
             })))
-            .child(mini("gad-hud-lg", "+", gpui_kit::rgba(0x38BDF844).into()).on_click(cx.listener(move |this, _, window, cx| {
+            .child(mini("gad-hud-lg", "+", accent.opacity(0.32)).on_click(cx.listener(move |this, _, window, cx| {
                 this.apply_scale(cur_pct.saturating_add(15), window, cx);
             })))
             .child(mini("gad-hud-x", "×", gpui_kit::rgba(0xEF444455).into()).on_click(move |_, window, _| {
                 OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).remove(&kind);
+                save_state_now();
                 window.remove_window();
             }))
             .into_any_element()
@@ -1078,25 +1527,30 @@ impl GadgetView {
 
 impl Render for GadgetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (bg, border, accent) = current_theme().palette();
         let body = match self.kind {
-            GadgetKind::CpuRam => self.render_cpu_ram(cx),
-            GadgetKind::ClockPower => self.render_clock_power(cx),
+            GadgetKind::CpuRam => self.render_cpu_ram(accent, cx),
+            GadgetKind::ClockPower => self.render_clock_power(accent, cx),
+            GadgetKind::AnalogClock => self.render_analog_clock(accent, cx),
             GadgetKind::Battery => self.render_battery(cx),
-            GadgetKind::Volume => self.render_volume(cx),
-            GadgetKind::Drives => self.render_drives(cx),
-            GadgetKind::HudBar => self.render_hud_bar(cx),
-            GadgetKind::Calendar => self.render_calendar(cx),
+            GadgetKind::Volume => self.render_volume(accent, cx),
+            GadgetKind::Drives => self.render_drives(accent, cx),
             GadgetKind::Network => self.render_network(cx),
-            GadgetKind::Stopwatch => self.render_stopwatch(cx),
+            GadgetKind::Weather => self.render_weather(accent, cx),
+            GadgetKind::Calendar => self.render_calendar(accent, cx),
+            GadgetKind::Stopwatch => self.render_stopwatch(accent, cx),
             GadgetKind::QuickNotes => self.render_quick_notes(cx),
+            GadgetKind::Uptime => self.render_uptime(accent, cx),
+            GadgetKind::QuickLaunch => self.render_quick_launch(accent, cx),
+            GadgetKind::HudBar => self.render_hud_bar(accent, cx),
         };
         div()
             .id(("gad-root", self.kind as usize))
             .size_full()
             .rounded(theme::RADIUS)
-            .bg(gpui_kit::rgba(0x0B1221E8))
+            .bg(bg)
             .border_1()
-            .border_color(gpui_kit::rgba(0x38BDF855))
+            .border_color(border)
             .shadow_lg()
             .overflow_hidden()
             .cursor_grab()

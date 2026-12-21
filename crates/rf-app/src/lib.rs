@@ -1620,6 +1620,14 @@ pub fn main() {
         if background::should_activate_main_services_at_start(pick.is_some(), quick_search) {
             activate_main_services(cx);
         }
+        // Automatically restore saved Barq Desktop Gadgets at startup / Windows boot.
+        if !bar_preview && pick.is_none() && !quick_search {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+                let _ = cx.update(|cx| desktop_gadgets::restore_saved(cx));
+            })
+            .detach();
+        }
         // Test copies (`multi == true`) explicitly asking for the state pipe still get it when not a picker / quick search.
         if !promotable_primary && pick.is_none() && !quick_search && std::env::var_os("RUSTYFILES_STATE_API").is_some() {
             let on = cx.global::<settings::Settings>().state_api;

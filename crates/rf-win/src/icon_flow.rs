@@ -24,7 +24,7 @@ use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcess
 use windows::Win32::System::Memory::{
     MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
 };
-use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
     GetSystemTimes, OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
@@ -2591,6 +2591,61 @@ pub fn sleep_workstation() {
         .args(["powrprof.dll,SetSuspendState", "0,1,0"])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+/// Windows uptime in seconds (`GetTickCount64 / 1000`).
+pub fn system_uptime_secs() -> u64 {
+    unsafe { GetTickCount64() / 1000 }
+}
+
+/// Inspects real desktop icons and returns `true` when gadgets should stack on the LEFT side
+/// (i.e. when more desktop icons occupy the right half of the screen), or `false` for the RIGHT side.
+pub fn preferred_gadget_side_is_left() -> bool {
+    let Ok(snap) = snapshot_desktop() else { return false };
+    if snap.icons.is_empty() {
+        return false;
+    }
+    let mid_x = snap.work_area.left() + snap.work_area.width / 2.0;
+    let mut left_count = 0usize;
+    let mut right_count = 0usize;
+    for icon in &snap.icons {
+        if (icon.x as f64) < mid_x {
+            left_count += 1;
+        } else {
+            right_count += 1;
+        }
+    }
+    right_count > left_count
+}
+
+/// Launches a built-in Windows utility cleanly (Calculator, Notepad, Task Manager, Settings, PowerShell).
+pub fn launch_system_tool(tool: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    match tool {
+        "calc" => {
+            let _ = std::process::Command::new("calc.exe").spawn();
+        }
+        "notepad" => {
+            let _ = std::process::Command::new("notepad.exe").spawn();
+        }
+        "taskmgr" => {
+            let _ = std::process::Command::new("taskmgr.exe").spawn();
+        }
+        "powershell" => {
+            let _ = std::process::Command::new("cmd.exe")
+                .args(["/C", "start", "powershell.exe"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+        "settings" => {
+            let _ = std::process::Command::new("cmd.exe")
+                .args(["/C", "start", "ms-settings:"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+        _ => {}
+    }
 }
 
 // -------------------------------------------------------------------------------------------------

@@ -16,7 +16,7 @@ use rf_win::icon_flow::{
     LayoutParams, SHAPES, SavedProfile, ShapeCategory,
 };
 
-use crate::desktop_gadgets::{self, GadgetKind};
+use crate::desktop_gadgets::{self, GadgetKind, GadgetTheme};
 use crate::theme::{self, Palette};
 
 struct FlowUiState {
@@ -957,17 +957,49 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         );
     }
 
-    // 7. 100% Built-in Native Barq Desktop Gadgets Panel (Zero External Programs!)
-    let open_all_gads = action_btn("iflow-gad-all", p, L::Sparkles, "تشغيل الأدوات الأساسية", 1, move |_, cx| {
+    // 7. 100% Built-in Native Barq Desktop Gadgets Panel (14 Pro Gadgets + Auto-Stack + Persistence + 4 Themes)
+    let open_all_gads = action_btn("iflow-gad-all", p, L::Sparkles, "تشغيل الأساسية", 1, move |_, cx| {
         desktop_gadgets::open_all(cx);
         STATE.lock().unwrap_or_else(|e| e.into_inner()).status =
-            Some("تم تشغيل أدوات سطح المكتب المدمجة (المعالج والرام، الساعة، البطارية، الصوت) ✓".into());
+            Some("تم تشغيل الأدوات الأساسية وصفّها تلقائياً على الجهة الفارغة من سطح المكتب ✓".into());
     });
-    let close_all_gads = action_btn("iflow-gad-close", p, L::Square, "إغلاق كل الأدوات", 2, move |_, cx| {
+    let arrange_gads = action_btn("iflow-gad-arrange", p, L::LayoutGrid, "ترتيب تلقائي", 0, move |_, cx| {
+        desktop_gadgets::auto_arrange_all(cx);
+        STATE.lock().unwrap_or_else(|e| e.into_inner()).status =
+            Some("تمت محاذاة جميع الأدوات تلقائياً بانتظام بعيداً عن أيقونات سطح المكتب ✓".into());
+    });
+    let close_all_gads = action_btn("iflow-gad-close", p, L::Square, "إغلاق الكل", 2, move |_, cx| {
         desktop_gadgets::close_all(cx);
         STATE.lock().unwrap_or_else(|e| e.into_inner()).status =
             Some("تم إغلاق جميع أدوات سطح المكتب المدمجة ✓".into());
     });
+
+    let cur_gad_scale = desktop_gadgets::global_scale_pct();
+    let gad_scale_row = h_flex()
+        .gap_1p5()
+        .flex_wrap()
+        .items_center()
+        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("حجم الأدوات:"))
+        .child(pill_btn("iflow-gs-80", p, "صغير (80%)", cur_gad_scale <= 85, |_, cx| desktop_gadgets::set_global_scale_pct(80, cx)))
+        .child(pill_btn("iflow-gs-100", p, "متوسط (100%)", (86..=110).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(100, cx)))
+        .child(pill_btn("iflow-gs-125", p, "كبير (125%)", (111..=135).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(125, cx)))
+        .child(pill_btn("iflow-gs-150", p, "ضخم (150%)", cur_gad_scale >= 136, |_, cx| desktop_gadgets::set_global_scale_pct(150, cx)));
+
+    let cur_theme = desktop_gadgets::current_theme();
+    let mut gad_theme_row = h_flex()
+        .gap_1p5()
+        .flex_wrap()
+        .items_center()
+        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("شكل الأدوات:"));
+    for (tidx, &th) in GadgetTheme::ALL.iter().enumerate() {
+        gad_theme_row = gad_theme_row.child(pill_btn(
+            ("iflow-gt", tidx),
+            p,
+            th.label_ar(),
+            cur_theme == th,
+            move |_, cx| desktop_gadgets::set_theme(th, cx),
+        ));
+    }
 
     let mut gadgets_grid = h_flex().w_full().flex_wrap().gap_2();
     for (gidx, &kind) in GadgetKind::ALL.iter().enumerate() {
@@ -1010,17 +1042,6 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
         );
     }
 
-    let cur_gad_scale = desktop_gadgets::global_scale_pct();
-    let gad_scale_row = h_flex()
-        .gap_1p5()
-        .flex_wrap()
-        .items_center()
-        .child(div().w(px(76.)).text_xs().text_color(p.text_secondary).child("حجم الأدوات:"))
-        .child(pill_btn("iflow-gs-80", p, "صغير (80%)", cur_gad_scale <= 85, |_, cx| desktop_gadgets::set_global_scale_pct(80, cx)))
-        .child(pill_btn("iflow-gs-100", p, "متوسط (100%)", (86..=110).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(100, cx)))
-        .child(pill_btn("iflow-gs-125", p, "كبير (125%)", (111..=135).contains(&cur_gad_scale), |_, cx| desktop_gadgets::set_global_scale_pct(125, cx)))
-        .child(pill_btn("iflow-gs-150", p, "ضخم (150%)", cur_gad_scale >= 136, |_, cx| desktop_gadgets::set_global_scale_pct(150, cx)));
-
     let gadgets_panel = v_flex()
         .w_full()
         .p_3()
@@ -1044,18 +1065,20 @@ pub(crate) fn section(p: &Palette) -> AnyElement {
                                 .text_sm()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.text)
-                                .child("أدوات سطح المكتب المدمجة — Barq Gadgets (بدون أي برنامج خارجي)"),
+                                .child("أدوات سطح المكتب المدمجة — Barq Gadgets (14 أداة · حفظ تلقائي مع إعادة التشغيل)"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(p.text_secondary)
-                                .child("اسحب أي أداة بالماوس لتحريكها لأي مكان، واضغط (− / +) على الأداة أو اختر الحجم هنا لتكبيرها وتصغيرها لحظياً."),
+                                .child("تصطف الأدوات تلقائياً على الجهة الفارغة من أيقونات سطح المكتب وتُحفظ مواقعها وأحجامها تلقائياً عند إعادة تشغيل الجهاز."),
                         ),
                 )
                 .child(open_all_gads)
+                .child(arrange_gads)
                 .child(close_all_gads),
         )
+        .child(gad_theme_row)
         .child(gad_scale_row)
         .child(gadgets_grid);
 
