@@ -326,6 +326,16 @@ pub fn is_open(kind: GadgetKind) -> bool {
     OPEN_GADGETS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&kind)
 }
 
+/// Returns true if `id` belongs to an active Barq Desktop Gadget window so closing the
+/// main file-manager window never tears down the user's pinned desktop gadgets.
+pub fn is_gadget_window(id: WindowId) -> bool {
+    OPEN_GADGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|entry| entry.handle.window_id() == id)
+}
+
 pub fn toggle(kind: GadgetKind, cx: &mut App) {
     if is_open(kind) {
         close(kind, cx);

@@ -10550,6 +10550,10 @@ impl FolderView {
         const DL_BAR: f32 = 220.;
         const DL_SIZE: f32 = 100.;
         const DL_FS: f32 = 80.;
+        // Total storage summary across local drives for the Barq Files Home header
+        let (home_total_bytes, home_free_bytes, home_drive_count) = drives.iter().fold((0u64, 0u64, 0usize), |(tot, free, cnt), d| {
+            if d.total > 0 { (tot.saturating_add(d.total), free.saturating_add(d.free), cnt + 1) } else { (tot, free, cnt) }
+        });
         let mut drive_cards: [Vec<AnyElement>; 3] = Default::default();
         let mut drive_roots: [Vec<(PathBuf, bool)>; 3] = Default::default();
         for (i, d) in drives.into_iter().enumerate() {
@@ -10564,15 +10568,17 @@ impl FolderView {
             };
             let root = d.root.clone();
             let usage_root = d.root.clone();
-            let shell_icon = if windows_file_explorer_theme {
-                self.images.update(cx, |images, cx| {
-                    images.shell_icon_ui(&root.to_string_lossy(), 28, cx)
-                })
-            } else {
-                None
-            };
+            let shell_icon = self.images.update(cx, |images, cx| {
+                images.shell_icon_ui(&root.to_string_lossy(), 32, cx)
+            });
             let frac = d.used_fraction();
-            let bar_color = if frac > 0.9 { p.danger } else { p.accent };
+            let bar_color: Hsla = if frac > 0.90 {
+                p.danger
+            } else if frac > 0.75 {
+                rgb(0xF59E0B).into()
+            } else {
+                p.accent
+            };
             let menu_root = root.clone();
             drive_roots[slot].push((root.clone(), true));
             if drives_list {
@@ -10652,55 +10658,119 @@ impl FolderView {
                 );
                 continue;
             }
+            let drive_letter_badge = format!("{}:", d.letter.to_ascii_uppercase());
+            let pct_num = (frac * 100.).round() as u32;
             drive_cards[slot].push(
                 card(("drive", i).into())
                     .min_w_0()
+                    .p_3p5()
+                    .gap_2p5()
                     .child(
                         h_flex()
                             .gap_3()
                             .items_center()
-                            .child(home_icon(pack_icon(cx, places::drive_icon_names(d.kind), 28.).or(shell_icon), places::drive_icon(&d), 28., (!windows_file_explorer_theme).then_some(p.text_secondary)))
                             .child(
-                                // (min_w_0 and the ellipsis: a long network drive name (a share name with its server) pushed
-                                // the bar and the usage button out of the card)
+                                div()
+                                    .size(px(40.))
+                                    .flex_shrink_0()
+                                    .rounded(px(10.))
+                                    .bg(bar_color.opacity(0.10))
+                                    .border_1()
+                                    .border_color(bar_color.opacity(0.22))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(home_icon(
+                                        pack_icon(cx, places::drive_icon_names(d.kind), 28.).or(shell_icon),
+                                        places::drive_icon(&d),
+                                        26.,
+                                        Some(bar_color),
+                                    )),
+                            )
+                            .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap_1()
+                                    .gap_1p5()
                                     .child({
-                                        // the whole name on hover, as it is cut short when it does not fit
                                         let full: SharedString = crate::places::drive_name(&d).into();
                                         let tip = full.clone();
-                                        div()
-                                            .id(("drive-name", i))
-                                            .text_sm()
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
                                             .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                                            .child(full)
+                                            .child(
+                                                div()
+                                                    .id(("drive-name", i))
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .whitespace_nowrap()
+                                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                                                    .child(full),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded(px(5.))
+                                                    .bg(bar_color.opacity(0.14))
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(bar_color)
+                                                    .child(drive_letter_badge),
+                                            )
                                     })
+                                    // Crisp Windows-plus 9px rounded storage bar with 3-tier health colors
                                     .child(
                                         div()
-                                            .h(px(6.))
+                                            .h(px(9.))
                                             .w_full()
                                             .rounded_full()
                                             .bg(p.pressed)
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .overflow_hidden()
                                             .child(div().h_full().rounded_full().bg(bar_color).w(relative(frac))),
                                     )
-                                    // free of total, and how full in per cent at the right (a Discord request: the card had room for it)
+                                    // Free space highlighted clearly + total + percentage pill
                                     .child(
                                         h_flex()
                                             .justify_between()
+                                            .items_center()
                                             .gap_2()
                                             .min_w_0()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_xs()
                                             .text_color(p.text_secondary)
-                                            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(if d.total > 0 { crate::rtl::capacity_line(&format::size(d.free), t!("boş"), &format::size(d.total)) } else { String::new() }))
-                                            .when(d.total > 0, |r| r.child(div().flex_shrink_0().child(format!("{}%", (frac * 100.).round() as u32)))),
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .child(if d.total > 0 {
+                                                        crate::rtl::capacity_line(&format::size(d.free), t!("boş"), &format::size(d.total))
+                                                    } else {
+                                                        String::new()
+                                                    }),
+                                            )
+                                            .when(d.total > 0, |r| {
+                                                r.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px_1p5()
+                                                        .rounded(px(4.))
+                                                        .bg(p.hover)
+                                                        .text_color(bar_color)
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .child(format!("{pct_num}%")),
+                                                )
+                                            }),
                                     ),
                             )
                             // where the space goes, as its own tab (the card itself opens the drive)
@@ -11214,6 +11284,107 @@ impl FolderView {
                 v_flex()
                     .p_6()
                     .gap_4()
+                    // Barq Files signature Home header banner (zero-cost pure GPUI flex)
+                    .child({
+                        let rtl = crate::i18n::is_rtl();
+                        let used_frac = if home_total_bytes > 0 {
+                            (home_total_bytes.saturating_sub(home_free_bytes) as f32 / home_total_bytes as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let brand_block = h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(36.))
+                                    .rounded(px(10.))
+                                    .bg(p.accent.opacity(0.15))
+                                    .border_1()
+                                    .border_color(p.accent.opacity(0.32))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(Icon::new(L::Zap).size(px(18.)).text_color(p.accent)),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .when(rtl, |d| d.items_end())
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child(if rtl { "برق فايل — Barq Files" } else { "Barq Files" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.text_secondary)
+                                            .child(if rtl { "تطوير شركة نبراس الرائد" } else { "By Nibras Al-Raed" }),
+                                    ),
+                            );
+                        let storage_pill = (home_total_bytes > 0).then(|| {
+                            let pct = (used_frac * 100.).round() as u32;
+                            h_flex()
+                                .gap_3()
+                                .items_center()
+                                .px_3()
+                                .py_1p5()
+                                .rounded(px(10.))
+                                .bg(p.hover)
+                                .border_1()
+                                .border_color(p.border)
+                                .child(
+                                    v_flex()
+                                        .gap_1()
+                                        .when(rtl, |d| d.items_end())
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.text_secondary)
+                                                .child(if rtl {
+                                                    format!("إجمالي التخزين ({home_drive_count} أقراص) · المتبقي {} من {}", format::size(home_free_bytes), format::size(home_total_bytes))
+                                                } else {
+                                                    format!("Total Storage ({home_drive_count} drives) · {} free of {}", format::size(home_free_bytes), format::size(home_total_bytes))
+                                                }),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .w(px(150.))
+                                                        .h(px(6.))
+                                                        .rounded_full()
+                                                        .bg(p.pressed)
+                                                        .overflow_hidden()
+                                                        .child(div().h_full().rounded_full().bg(p.accent).w(relative(used_frac))),
+                                                )
+                                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(format!("{pct}%"))),
+                                        ),
+                                )
+                        });
+                        let banner = h_flex()
+                            .w_full()
+                            .px_4()
+                            .py_3()
+                            .gap_4()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .rounded(theme::RADIUS)
+                            .bg(p.tile_bg)
+                            .border_1()
+                            .border_color(p.border);
+                        if rtl {
+                            banner.children(storage_pill).child(brand_block)
+                        } else {
+                            banner.child(brand_block).children(storage_pill)
+                        }
+                    })
                     // what makes the most of rustyfiles, until closed (suggest.rs)
                     .when(crate::suggest::quick_setup_shown(cx), |d| d.child(crate::suggest::quick_setup(p, avail, cx)).child(div().h_2()))
                     .when(shown("quick"), |d| d.child(section(t!("Hızlı Erişim"))).child(pinned_grid).child(div().h_2()))

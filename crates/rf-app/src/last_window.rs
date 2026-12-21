@@ -36,8 +36,11 @@ pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
         return;
     }
     crate::hover_tip::shutdown(cx);
-    // menus / flyouts left behind go too
+    // menus / flyouts left behind go too — never close pinned desktop gadgets when staying in background
     for w in cx.windows() {
+        if what == Next::StayInBackground && crate::desktop_gadgets::is_gadget_window(w.window_id()) {
+            continue;
+        }
         let _ = w.update(cx, |_, window, _| window.remove_window());
     }
     match what {

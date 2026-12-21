@@ -452,7 +452,7 @@ impl DownloadsView {
                     .gap_3()
                     .items_center()
                     .child(div().size(px(28.)).flex().items_center().justify_center().rounded(px(7.)).bg(ember().opacity(0.14)).child(Icon::new(L::ArrowDownToLine).size(px(16.)).text_color(ember())))
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("HyperDownload"))
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(if crate::i18n::is_rtl() { "برق داونلود" } else { "Barq Download" }))
                     .child(div().flex_1())
                     .when(total > 0, |d| d.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(ember()).child(crate::transfer_view::speed_text(total as f64))))
                     .child(add)
@@ -709,7 +709,7 @@ impl Render for DownloadsWindow {
                     .h(theme::TITLEBAR_H)
                     .bg(p.titlebar_bg)
                     .border_color(gpui_kit::transparent_black())
-                    .child(h_flex().gap_2().items_center().text_xs().text_color(p.text_secondary).child("HyperDownload")),
+                    .child(h_flex().gap_2().items_center().text_xs().text_color(p.text_secondary).child(if crate::i18n::is_rtl() { "برق داونلود" } else { "Barq Download" })),
             )
             .child(div().flex_1().min_h_0().child(self.view.clone()))
             // (issue 2371: Add link asks through the prompt dialog and this window must paint it or the click shows nothing)
@@ -737,7 +737,7 @@ pub fn open_window(cx: &mut App) {
         return;
     }
     let opened = cx.open_window(options, |window, cx| {
-        window.set_window_title("HyperDownload");
+        window.set_window_title(if crate::i18n::is_rtl() { "برق داونلود" } else { "Barq Download" });
         let view = cx.new(|cx| DownloadsView::new(true, cx));
         cx.new(|_| DownloadsWindow { view })
     });
