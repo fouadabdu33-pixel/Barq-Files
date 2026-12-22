@@ -4,8 +4,8 @@
 //! and a zero-CPU loopback HTTP bridge (127.0.0.1:16899) for Chrome/Edge/Brave/Firefox.
 
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -181,6 +181,8 @@ pub struct DownloadTask {
     pub cookie: Option<String>,
     pub name: String,
     pub category: Category,
+    pub is_video: bool,
+    pub quality: String,
     pub status: TaskStatus,
     pub resumable: bool,
     pub segment_count: u8,
@@ -209,6 +211,10 @@ pub struct IncomingRequest {
     pub user_agent: Option<String>,
     #[serde(default)]
     pub cookie: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub quality: Option<String>,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -369,16 +375,82 @@ fn unique_dest_path(dir: &Path, name: &str) -> PathBuf {
     dest
 }
 
+pub fn is_video_url(url: &str) -> bool {
+    let low = url.to_ascii_lowercase();
+    const VIDEO_HOSTS: &[&str] = &[
+        "youtube.com/",
+        "youtu.be/",
+        "tiktok.com/",
+        "instagram.com/",
+        "facebook.com/",
+        "fb.watch/",
+        "twitter.com/",
+        "x.com/",
+        "vimeo.com/",
+        "dailymotion.com/",
+        "twitch.tv/",
+        "soundcloud.com/",
+    ];
+    if VIDEO_HOSTS.iter().any(|h| low.contains(h)) {
+        return true;
+    }
+    let path_part = low.split('?').next().unwrap_or(&low);
+    path_part.ends_with(".m3u8") || path_part.ends_with(".mpd")
+}
+
+fn tools_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("rustyfiles")
+        .join("tools")
+}
+
+fn find_tool(name: &str) -> Option<PathBuf> {
+    let local = tools_dir().join(name);
+    if local.exists() {
+        return Some(local);
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join(name);
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
 pub fn enqueue(req: IncomingRequest) -> u64 {
     let cfg = config();
     let url = req.url.trim().to_string();
+    let quality = req.quality.unwrap_or_else(|| "best".to_string());
+    let is_video = match req.kind.as_deref() {
+        Some("video") => true,
+        Some("file") => false,
+        _ => is_video_url(&url),
+    };
     let name = req
         .filename
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(sanitize_filename)
-        .unwrap_or_else(|| guess_name_from_url(&url));
-    let category = Category::from_filename(&name);
+        .unwrap_or_else(|| {
+            if is_video {
+                if quality == "audio" {
+                    "مقطع صوتي من الإنترنت".to_string()
+                } else {
+                    "فيديو من الإنترنت".to_string()
+                }
+            } else {
+                guess_name_from_url(&url)
+            }
+        });
+    let category = if is_video {
+        if quality == "audio" { Category::Music } else { Category::Videos }
+    } else {
+        Category::from_filename(&name)
+    };
     let save_dir = category.dir_from_config(&cfg);
     let _ = std::fs::create_dir_all(&save_dir);
     let dest_path = unique_dest_path(&save_dir, &name);
@@ -398,8 +470,10 @@ pub fn enqueue(req: IncomingRequest) -> u64 {
         cookie: req.cookie,
         name: final_name,
         category,
+        is_video,
+        quality,
         status: TaskStatus::Preparing,
-        resumable: false,
+        resumable: is_video,
         segment_count: cfg.segments.clamp(1, 32),
         segments: Vec::new(),
         progress: 0.0,
@@ -407,7 +481,11 @@ pub fn enqueue(req: IncomingRequest) -> u64 {
         total_bytes: 0,
         speed_text: String::new(),
         eta_text: String::new(),
-        status_note: "جاري الاتصال بالخادم وفحص إمكانية التقسيم...".into(),
+        status_note: if is_video {
+            "جاري تحليل الفيديو وتجهيز التحميل...".into()
+        } else {
+            "جاري الاتصال بالخادم وفحص إمكانية التقسيم...".into()
+        },
         save_dir,
         dest_path,
         part_path,
@@ -416,7 +494,7 @@ pub fn enqueue(req: IncomingRequest) -> u64 {
     };
     TASKS.lock().insert(0, task);
 
-    // Pop open standalone IDM-style floating window if enabled
+    // Pop open standalone IDM-style floating window immediately on top of the browser
     if cfg.show_popup {
         if let Some(tx) = POPUP_TX.lock().as_ref() {
             let _ = tx.unbounded_send(id);
@@ -489,6 +567,10 @@ fn probe_url(url: &str, referer: Option<&str>, ua: Option<&str>, cookie: Option<
 fn run_download_worker(id: u64) {
     let Some(snap) = task_by_id(id) else { return };
     if snap.stop_flag.load(Ordering::Relaxed) || snap.pause_flag.load(Ordering::Relaxed) {
+        return;
+    }
+    if snap.is_video {
+        run_video_download(id, snap);
         return;
     }
 
@@ -882,6 +964,246 @@ fn run_single_stream(id: u64) {
     });
 }
 
+fn ensure_ytdlp_silent(id: u64, stop: &AtomicBool) -> Result<PathBuf, String> {
+    if let Some(p) = find_tool("yt-dlp.exe") {
+        return Ok(p);
+    }
+    update_task(id, |t| {
+        t.status = TaskStatus::Running;
+        t.status_note = "جاري تجهيز مكون تحميل الفيديو لأول مرة...".into();
+    });
+    let dir = tools_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = dir.join("yt-dlp.exe");
+    let tmp = dir.join("yt-dlp.exe.part");
+    let resp = ureq::get("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe")
+        .header("User-Agent", "BarqDownload/2.0")
+        .call()
+        .map_err(|e| format!("تعذر تحميل المكون: {e}"))?;
+    let mut f = OpenOptions::new().create(true).write(true).truncate(true).open(&tmp).map_err(|e| e.to_string())?;
+    let mut reader = resp.into_body().into_reader();
+    let mut buf = [0u8; 65536];
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("تم الإلغاء".into());
+        }
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+    let _ = f.flush();
+    drop(f);
+    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+fn run_video_download(id: u64, snap: DownloadTask) {
+    let exe = match ensure_ytdlp_silent(id, &snap.stop_flag) {
+        Ok(p) => p,
+        Err(e) => {
+            update_task(id, |t| {
+                t.status = TaskStatus::Error;
+                t.status_note = e;
+            });
+            return;
+        }
+    };
+    if snap.stop_flag.load(Ordering::Relaxed) || snap.pause_flag.load(Ordering::Relaxed) {
+        return;
+    }
+
+    let has_ffmpeg = find_tool("ffmpeg.exe").is_some();
+    let is_audio = snap.quality == "audio";
+
+    update_task(id, |t| {
+        t.status = TaskStatus::Running;
+        t.resumable = true;
+        t.status_note = if is_audio {
+            "جاري استخراج الصوت وتحميله...".into()
+        } else {
+            "جاري جلب بيانات الفيديو وبدء التحميل...".into()
+        };
+    });
+
+    let out_tmpl = snap.save_dir.join("%(title).120B.%(ext)s");
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("--newline")
+        .arg("--continue")
+        .arg("--no-playlist")
+        .arg("--no-warnings")
+        .arg("--concurrent-fragments")
+        .arg("8")
+        .arg("--progress-template")
+        .arg("download:BARQ|%(progress._percent_str)s|%(progress._speed_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes_estimate)s|%(progress._eta_str)s")
+        .arg("-o")
+        .arg(&out_tmpl);
+
+    if is_audio {
+        if has_ffmpeg {
+            cmd.arg("-x").arg("--audio-format").arg("mp3").arg("--audio-quality").arg("0");
+        } else {
+            cmd.arg("-f").arg("bestaudio[ext=m4a]/bestaudio/best");
+        }
+    } else if has_ffmpeg {
+        let fmt = match snap.quality.as_str() {
+            "1080" => "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
+            "720" => "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b",
+            "480" => "bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b",
+            _ => "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
+        };
+        cmd.arg("-f").arg(fmt).arg("--merge-output-format").arg("mp4");
+    } else {
+        // Without ffmpeg, prefer single progressive MP4 stream with audio+video so playback always works!
+        let fmt = match snap.quality.as_str() {
+            "1080" => "b[height<=1080][ext=mp4]/b[height<=1080]/b[ext=mp4]/b",
+            "720" => "b[height<=720][ext=mp4]/b[height<=720]/b[ext=mp4]/b",
+            "480" => "b[height<=480][ext=mp4]/b[height<=480]/b[ext=mp4]/b",
+            _ => "b[ext=mp4]/b",
+        };
+        cmd.arg("-f").arg(fmt);
+    }
+
+    if let Some(ref ua) = snap.user_agent {
+        if !ua.trim().is_empty() {
+            cmd.arg("--user-agent").arg(ua.trim());
+        }
+    }
+    if let Some(ref rf) = snap.referer {
+        if !rf.trim().is_empty() {
+            cmd.arg("--referer").arg(rf.trim());
+        }
+    }
+    cmd.arg(&snap.url)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            update_task(id, |t| {
+                t.status = TaskStatus::Error;
+                t.status_note = format!("تعذر بدء تحميل الفيديو: {e}");
+            });
+            return;
+        }
+    };
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if snap.stop_flag.load(Ordering::Relaxed) || snap.pause_flag.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                if snap.pause_flag.load(Ordering::Relaxed) {
+                    update_task(id, |t| {
+                        t.status = TaskStatus::Paused;
+                        t.speed_text.clear();
+                        t.eta_text.clear();
+                        t.status_note = "متوقف مؤقتاً — اضغط استئناف للمتابعة".into();
+                    });
+                }
+                return;
+            }
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("BARQ|") {
+                let parts: Vec<&str> = rest.split('|').collect();
+                if parts.len() >= 5 {
+                    let pct = parts[0].trim().trim_end_matches('%').parse::<f32>().unwrap_or(0.0) / 100.0;
+                    let spd = parts[1].trim().to_string();
+                    let done_b = parts[2].trim().parse::<u64>().unwrap_or(0);
+                    let tot_b = parts[3].trim().parse::<u64>().unwrap_or(0);
+                    let eta = parts[4].trim().to_string();
+                    update_task(id, |t| {
+                        t.progress = pct.clamp(0.0, 1.0);
+                        if done_b > 0 {
+                            t.done_bytes = done_b;
+                        }
+                        if tot_b > 0 {
+                            t.total_bytes = tot_b;
+                        }
+                        t.speed_text = if spd == "N/A" || spd == "NA" { String::new() } else { spd };
+                        t.eta_text = if eta == "N/A" || eta == "NA" { String::new() } else { eta };
+                        t.status_note = format!("جاري التحميل... {}%", (t.progress * 100.0).round() as u32);
+                    });
+                }
+            } else if let Some(dest) = trimmed.strip_prefix("[download] Destination:") {
+                let dest_p = PathBuf::from(dest.trim());
+                if let Some(fname) = dest_p.file_name().and_then(|n| n.to_str()) {
+                    let fname = fname.to_string();
+                    update_task(id, |t| {
+                        t.name = fname;
+                        t.dest_path = dest_p.clone();
+                    });
+                }
+            } else if let Some(dest) = trimmed.strip_prefix("[ExtractAudio] Destination:") {
+                let dest_p = PathBuf::from(dest.trim());
+                if let Some(fname) = dest_p.file_name().and_then(|n| n.to_str()) {
+                    let fname = fname.to_string();
+                    update_task(id, |t| {
+                        t.name = fname;
+                        t.dest_path = dest_p.clone();
+                        t.status_note = "جاري تحويل الصوت إلى MP3...".into();
+                    });
+                }
+            } else if let Some(merged) = trimmed.strip_prefix("[Merger] Merging formats into \"") {
+                let clean = merged.trim_end_matches('"');
+                let dest_p = PathBuf::from(clean);
+                if let Some(fname) = dest_p.file_name().and_then(|n| n.to_str()) {
+                    let fname = fname.to_string();
+                    update_task(id, |t| {
+                        t.name = fname;
+                        t.dest_path = dest_p.clone();
+                        t.status_note = "جاري دمج الصوت والفيديو...".into();
+                    });
+                }
+            }
+        }
+    }
+
+    match child.wait() {
+        Ok(st) if st.success() => {
+            update_task(id, |t| {
+                t.status = TaskStatus::Done;
+                t.progress = 1.0;
+                t.speed_text.clear();
+                t.eta_text.clear();
+                t.status_note = "اكتمل التحميل بنجاح".into();
+            });
+        }
+        Ok(_) => {
+            if !snap.stop_flag.load(Ordering::Relaxed) && !snap.pause_flag.load(Ordering::Relaxed) {
+                let mut err = String::new();
+                if let Some(mut se) = child.stderr.take() {
+                    let _ = se.read_to_string(&mut err);
+                }
+                let short = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("تعذر تحميل الفيديو").to_string();
+                update_task(id, |t| {
+                    t.status = TaskStatus::Error;
+                    t.speed_text.clear();
+                    t.eta_text.clear();
+                    t.status_note = short;
+                });
+            }
+        }
+        Err(e) => {
+            update_task(id, |t| {
+                t.status = TaskStatus::Error;
+                t.status_note = format!("خطأ: {e}");
+            });
+        }
+    }
+}
+
 // ============================================================================
 // Standalone IDM-Style Floating Download Popup Window
 // ============================================================================
@@ -898,22 +1220,54 @@ pub fn start_popup_listener(cx: &mut App) {
     .detach();
 }
 
+fn bring_popup_to_front(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    rf_win::window::reveal_workspace(hwnd);
+    let _ = rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd);
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HWND_NOTOPMOST, HWND_TOPMOST, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
+        };
+        let h = HWND(hwnd as *mut _);
+        let _ = ShowWindow(h, SW_SHOW);
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        let _ = SetForegroundWindow(h);
+    }
+}
+
 pub fn open_popup(task_id: u64, cx: &mut App) {
     let bounds = WindowBounds::centered(None, size(px(540.), px(325.)), cx);
     let options = WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(460.), px(290.))),
         window_background: crate::theme::cleartype_material(WindowBackgroundAppearance::MicaBackdrop),
+        focus: true,
+        show: true,
         ..gpui_kit::component::TitleBar::window_options()
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title("برق داونلود — Barq Download");
         let wid = window.window_handle().window_id();
         POPUP_WINDOWS.lock().insert(wid);
+        let hwnd = crate::look::window::hwnd_of(window);
+        bring_popup_to_front(hwnd);
+        window.activate_window();
         cx.new(|cx| DownloadPopupView::new(task_id, wid, cx))
     });
-    cx.spawn(async move |_| {
-        let _ = opened.await;
+    cx.spawn(async move |cx| {
+        if let Ok(handle) = opened.await {
+            cx.background_executor().timer(Duration::from_millis(60)).await;
+            let _ = handle.update(cx, |_, window, _| {
+                let hwnd = crate::look::window::hwnd_of(window);
+                bring_popup_to_front(hwnd);
+                window.activate_window();
+            });
+        }
     })
     .detach();
 }

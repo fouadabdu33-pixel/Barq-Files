@@ -117,7 +117,6 @@ chrome.downloads.onCreated.addListener(async (item) => {
       kind: "file",
       quality: settings.defaultQuality
     });
-    await notify("برق داونلود — Barq Download", `بدأ التحميل السريع: ${rawName || url}`);
   } catch {
     // Fall back silently to normal browser download if anything fails
   }
@@ -157,7 +156,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           kind: message.kind || "video",
           quality: message.quality || settings.defaultQuality
         });
-        await notify("برق داونلود — Barq Download", "تم بدء التحميل داخل Barq Files!");
         sendResponse({ ok: true, data: res });
       } else if (message.type === "BARQ_GET_SETTINGS") {
         sendResponse(await getSettings());
